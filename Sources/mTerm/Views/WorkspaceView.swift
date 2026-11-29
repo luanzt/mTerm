@@ -97,50 +97,24 @@ private struct WorkspaceSidebar: View {
     var body: some View {
         VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    VStack(spacing: 8) {
-                        sidebarAction("New terminal", icon: "plus") {
-                            workspace.createSession(asNewPane:
-                                settings.opensNewTerminalsInSplit
-                                    || NSEvent.modifierFlags.contains(.command))
-                        }
-                        modePicker
+                // The mode picker is a pinned section header: "New terminal"
+                // scrolls away, the picker stays on top of the list.
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    sidebarAction("New terminal", icon: "plus") {
+                        workspace.createSession(asNewPane:
+                            settings.opensNewTerminalsInSplit
+                                || NSEvent.modifierFlags.contains(.command))
                     }
-                    switch mode {
-                    case .all:
-                        sidebarSection("OPEN SESSIONS") {
-                            ForEach(workspace.sessions.filter { $0.workspaceID == nil }) { session in
-                                SessionSidebarRow(session: session, dropTarget: $sessionDropTarget)
-                            }
+                    .padding(.bottom, 4)
+                    Section {
+                        VStack(alignment: .leading, spacing: 18) {
+                            sidebarContent
                         }
-                        sidebarSection("WORKSPACES", accessory: {
-                            SidebarIconButton(
-                                systemName: "plus",
-                                help: "Add a workspace folder"
-                            ) {
-                                workspace.chooseWorkspace()
-                            }
-                        }) {
-                            ForEach(workspace.workspaces) { folder in
-                                let children = workspace.sessions.filter { $0.workspaceID == folder.id }
-                                let isExpanded = !collapsedFolders.contains(folder.id)
-                                WorkspaceFolderRow(folder: folder,
-                                                   hasChildren: !children.isEmpty,
-                                                   isExpanded: isExpanded,
-                                                   count: children.count,
-                                                   onToggle: { toggle(folder) },
-                                                   dropTarget: $folderDropTarget)
-                                if isExpanded {
-                                    ForEach(children) { session in
-                                        SessionSidebarRow(session: session,
-                                                          isNested: true,
-                                                          dropTarget: $sessionDropTarget)
-                                    }
-                                }
-                            }
-                        }
-                    case .agents:
-                        agentList
+                        .padding(.top, 10)
+                    } header: {
+                        modePicker
+                            .padding(.vertical, 4)
+                            .background(MTermTheme.sidebar)
                     }
                 }
                 .padding(.top, 8)
@@ -148,6 +122,46 @@ private struct WorkspaceSidebar: View {
             }
         }
         .background(MTermTheme.sidebar)
+    }
+
+    @ViewBuilder
+    private var sidebarContent: some View {
+        switch mode {
+        case .all:
+            sidebarSection("OPEN SESSIONS") {
+                ForEach(workspace.sessions.filter { $0.workspaceID == nil }) { session in
+                    SessionSidebarRow(session: session, dropTarget: $sessionDropTarget)
+                }
+            }
+            sidebarSection("WORKSPACES", accessory: {
+                SidebarIconButton(
+                    systemName: "plus",
+                    help: "Add a workspace folder"
+                ) {
+                    workspace.chooseWorkspace()
+                }
+            }) {
+                ForEach(workspace.workspaces) { folder in
+                    let children = workspace.sessions.filter { $0.workspaceID == folder.id }
+                    let isExpanded = !collapsedFolders.contains(folder.id)
+                    WorkspaceFolderRow(folder: folder,
+                                       hasChildren: !children.isEmpty,
+                                       isExpanded: isExpanded,
+                                       count: children.count,
+                                       onToggle: { toggle(folder) },
+                                       dropTarget: $folderDropTarget)
+                    if isExpanded {
+                        ForEach(children) { session in
+                            SessionSidebarRow(session: session,
+                                              isNested: true,
+                                              dropTarget: $sessionDropTarget)
+                        }
+                    }
+                }
+            }
+        case .agents:
+            agentList
+        }
     }
 
     /// Flat, without folder names or directories: which agent needs a look
