@@ -584,12 +584,24 @@ controller directly. Do not replace this with a browser-only release checker:
 Sparkle downloads the DMG, verifies its EdDSA signature, replaces the installed
 app, and relaunches it.
 
+Scheduled checks run daily (`SUEnableAutomaticChecks` true,
+`SUScheduledCheckInterval` 86400) and show Sparkle's standard update alert.
+Settings ▸ Updates binds "check automatically" and "download and install
+automatically" (default off; installs on quit) straight to `SPUUpdater` through
+`UpdatePreferences`; Sparkle persists them, so do not mirror them in
+`AppSettings`. `UpdateReminderPolicy` is the updater delegate: Skip This Version
+stores a 7-day quiet period (`mterm.updates.skipQuietUntil`) during which
+background checks are declined (Sparkle reschedules them); user-started checks
+always run, Install clears the period, and after it ends Sparkle's own skipped
+version still applies, so only a newer release is offered.
+
 SwiftPM's release executable alone is not distributable. `scripts/package.sh`
 must continue to:
 
 - copy `Sparkle.framework` into `mTerm.app/Contents/Frameworks`;
 - add `@executable_path/../Frameworks` to the executable's rpath;
-- write `SUFeedURL`, `SUPublicEDKey`, and `SUEnableAutomaticChecks` to Info.plist;
+- write `SUFeedURL`, `SUPublicEDKey`, `SUEnableAutomaticChecks`, and
+  `SUScheduledCheckInterval` to Info.plist;
 - preserve Sparkle's nested signatures, sign the outer app without
   `codesign --deep`, then verify with `codesign --verify --deep --strict`.
 

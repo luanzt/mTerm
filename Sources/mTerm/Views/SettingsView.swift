@@ -16,6 +16,8 @@ struct SettingsView: View {
                 .tabItem { Label("ANSI Colors", systemImage: "paintpalette") }
             RemoteSettingsView()
                 .tabItem { Label("Remote", systemImage: "ipad.landscape") }
+            UpdateSettingsView()
+                .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
         }
         .padding(20)
         .frame(width: 540, height: 560)
@@ -267,6 +269,28 @@ struct SettingsView: View {
         ANSIEntry(index: 7, name: "White"),
         ANSIEntry(index: 15, name: "Bright White"),
     ]
+}
+
+private struct UpdateSettingsView: View {
+    @EnvironmentObject private var updates: UpdatePreferences
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Software Updates")
+                .font(.headline)
+
+            Toggle("Check for updates automatically", isOn: $updates.automaticallyChecksForUpdates)
+            Toggle("Download and install updates automatically", isOn: $updates.automaticallyDownloadsUpdates)
+                .disabled(!updates.allowsAutomaticUpdates)
+
+            Text("mTerm checks once a day and asks when a new version is available. Automatic updates download in the background and install the next time mTerm quits, so running terminals are not interrupted. Skipping a version pauses reminders for 7 days; after that, only a newer release is offered. Check for Updates… in the mTerm menu always checks right away.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            Spacer()
+        }
+        .padding(8)
+    }
 }
 
 private struct ThemeSwatchButton: View {

@@ -27,10 +27,12 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private var keyDownMonitor: Any?
     private lazy var agentNotifications = AgentNotificationCoordinator()
     private var cancellables: Set<AnyCancellable> = []
+    private let updateReminders = UpdateReminderPolicy()
     private lazy var updaterController = SPUStandardUpdaterController(
         startingUpdater: true,
-        updaterDelegate: nil,
+        updaterDelegate: updateReminders,
         userDriverDelegate: nil)
+    private lazy var updatePreferences = UpdatePreferences(updater: updaterController.updater)
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         agentNotifications.start()
@@ -235,6 +237,7 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let content = SettingsView()
             .environmentObject(settings)
             .environmentObject(remoteControl)
+            .environmentObject(updatePreferences)
         let hosting = NSHostingView(rootView: content)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 540, height: 560),
