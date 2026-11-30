@@ -120,6 +120,10 @@ private struct WorkspaceSidebar: View {
                 .padding(.top, 8)
                 .padding(.bottom, 14)
             }
+            // A fresh scroll view per mode: the lazy stack keeps the old
+            // offset when a long All list becomes a short Agents list, which
+            // scrolled everything, picker included, out of view.
+            .id(mode)
         }
         .background(MTermTheme.sidebar)
     }
