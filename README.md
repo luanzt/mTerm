@@ -41,6 +41,35 @@ easiest:
   (`xattr -c` clears the `com.apple.quarantine` attribute macOS adds to
   downloaded apps, so Gatekeeper stops blocking it.)
 
+### Upgrading
+
+mTerm updates itself in-app with [Sparkle](https://sparkle-project.org):
+
+- **Automatic checks** — mTerm checks once a day and asks when a new version is
+  available. Choose **Install Update** to download it, replace the app, and
+  relaunch.
+- **Check now** — **mTerm ▸ Check for Updates…** always checks right away.
+- **Settings ▸ Updates** — turn automatic checks off, or let mTerm download
+  updates in the background and install them the next time you quit, so running
+  terminals are not interrupted.
+- **Skip This Version** pauses reminders for 7 days; after that, only a newer
+  release is offered.
+
+Installing an update quits mTerm, which ends every open terminal session —
+finish or save running work first. Workspace folders and settings are kept;
+sessions are rebuilt fresh on launch.
+
+**Manual upgrade** (or if you are on `v1.1.2` or older, which predates in-app
+updates): quit mTerm with **⌘Q**, download the latest `.dmg` from
+[Releases](https://github.com/luanzt/mTerm/releases/latest), and drag **mTerm**
+into **Applications**, choosing **Replace**. A manually downloaded copy carries
+the quarantine flag again, so repeat a [first-launch](#first-launch) step if
+macOS blocks it.
+
+Releases since `v1.1.32` are signed with the same identity, so macOS keeps
+permissions you already granted (Notifications, folder access) across upgrades.
+Coming from an older, ad-hoc-signed build, macOS may ask for them once more.
+
 ## Highlights
 
 - **Up to six live panes** — build a 3-column × 2-row deck and rearrange it by
