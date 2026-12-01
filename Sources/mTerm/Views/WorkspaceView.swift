@@ -539,6 +539,11 @@ private struct SessionSidebarRow: View {
 
     private var isSelected: Bool { session.id == workspace.selectedSessionID }
     private var isVisibleInWorkview: Bool { workspace.grid.paneIDs.contains(session.id) }
+    private var isAgentSession: Bool {
+        workspace.claudeSessionIDs.contains(session.id)
+            || workspace.codexSessionIDs.contains(session.id)
+            || workspace.ompSessionIDs.contains(session.id)
+    }
     private var displayTitle: String { workspace.displayTitle(for: session) }
     /// Loose open sessions sit 10pt in too, so the spinner/bell in the
     /// leading gap stays clear of the sidebar edge.
@@ -581,9 +586,9 @@ private struct SessionSidebarRow: View {
                 }
             }
             Spacer()
-            // Only a session open in a pane shows its PR; parked sessions in
-            // the same checkout would otherwise all repeat the same badge.
-            if isVisibleInWorkview, let pullRequest = pullRequests.pullRequests[session.id] {
+            // Only agent sessions show their PR; plain shells in the same
+            // checkout would otherwise all repeat the same badge.
+            if isAgentSession, let pullRequest = pullRequests.pullRequests[session.id] {
                 PullRequestBadge(pullRequest: pullRequest)
             }
             SidebarIconButton(
