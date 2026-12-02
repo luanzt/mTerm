@@ -56,6 +56,10 @@ The manual menu currently owns these app-wide commands:
 
 - `hosting.sizingOptions = []` is deliberate: without it, each SwiftTerm view's
   intrinsic width propagates up and AppKit grows the *window* when you add a pane.
+- The main window is an `MTermWindow`: its transparent titlebar makes AppKit
+  ignore titlebar double-clicks, so `MTermWindow.sendEvent` performs the system
+  "Double-click a window's title bar" action itself (zoom when unset), skipping
+  the traffic lights and titlebar accessories.
 
 ### Application and terminal lifecycle
 

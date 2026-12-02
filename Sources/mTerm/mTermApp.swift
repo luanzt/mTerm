@@ -67,7 +67,7 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             .environmentObject(remoteControl)
             .environmentObject(pullRequests)
 
-        let window = NSWindow(
+        let window = MTermWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
