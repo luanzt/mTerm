@@ -174,17 +174,14 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         workspace.hide(session)
     }
 
-    @objc private func openFocusedWorkspaceInLiteCode(_ sender: Any?) {
-        guard settings.opensWorkspaceInLiteCode,
-              let folder = workspace.focusedPaneWorkspace else { return }
-        LiteCodeIntegration.open(folder)
+    @objc private func openFocusedPaneInCursor(_ sender: Any?) {
+        guard let directory = workspace.focusedPaneDirectory else { return }
+        CursorIntegration.open(directory: directory)
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(openFocusedWorkspaceInLiteCode(_:)) else { return true }
-        return settings.opensWorkspaceInLiteCode
-            && workspace.focusedPaneWorkspace != nil
-            && LiteCodeIntegration.applicationURL != nil
+        guard menuItem.action == #selector(openFocusedPaneInCursor(_:)) else { return true }
+        return workspace.focusedPaneDirectory != nil && CursorIntegration.applicationURL != nil
     }
 
     /// SwiftTerm treats Option as Meta and consumes Option-letter key events
@@ -386,13 +383,13 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         hidePaneItem.keyEquivalentModifierMask = .command
         hidePaneItem.target = self
         panesMenu.addItem(hidePaneItem)
-        let liteCodeItem = NSMenuItem(
-            title: "Open Workspace in LiteCode",
-            action: #selector(openFocusedWorkspaceInLiteCode(_:)),
+        let cursorItem = NSMenuItem(
+            title: "Open Repository in Cursor",
+            action: #selector(openFocusedPaneInCursor(_:)),
             keyEquivalent: "r")
-        liteCodeItem.keyEquivalentModifierMask = .command
-        liteCodeItem.target = self
-        panesMenu.addItem(liteCodeItem)
+        cursorItem.keyEquivalentModifierMask = .command
+        cursorItem.target = self
+        panesMenu.addItem(cursorItem)
         panesMenu.addItem(.separator())
         for n in 1...6 {
             let item = NSMenuItem(title: "Pane \(n)",

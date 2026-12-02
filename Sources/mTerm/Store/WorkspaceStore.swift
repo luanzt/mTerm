@@ -209,6 +209,11 @@ final class WorkspaceStore: ObservableObject {
         return workspaces.first { $0.id == workspaceID }
     }
 
+    /// Live shell directory of the focused pane, for Open Repository in Cursor.
+    var focusedPaneDirectory: String? {
+        focusedPaneSessionID.flatMap { session(for: $0)?.workingDirectory }
+    }
+
     /// ⌘T / ⇧⌘T: create another terminal for the workspace owning the focused
     /// pane. An ungrouped OPEN SESSIONS pane is intentionally a no-op.
     func createWorkspaceSessionFromFocusedPane(asNewPane: Bool = false) {
