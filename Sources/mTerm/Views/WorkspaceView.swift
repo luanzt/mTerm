@@ -604,10 +604,18 @@ private struct SessionSidebarRow: View {
         .padding(.vertical, 8)
         .background(isSelected ? MTermTheme.rowSelected : .clear)
         .overlay(alignment: .leading) {
-            // The working spinner and the attention bell share the leading gap
-            // so the agent icon and title keep their columns.
+            // The awaiting question mark, working spinner, and attention bell
+            // share the leading gap so the agent icon and title keep their columns.
             Group {
-                if workspace.agentWorkingSessionIDs.contains(session.id) {
+                if workspace.agentAwaitingSessionIDs.contains(session.id) {
+                    Image(systemName: "questionmark")
+                        .font(.system(
+                            size: CGFloat(max(8, settings.sidebarFontSize - 2)),
+                            weight: .heavy))
+                        .foregroundStyle(MTermTheme.agentAttention)
+                        .frame(width: 12)
+                        .accessibilityLabel("Agent is asking a question")
+                } else if workspace.agentWorkingSessionIDs.contains(session.id) {
                     WanderSpinner(size: 10, color: .white)
                         .frame(width: 12, height: 12)
                         .offset(x: -5)
