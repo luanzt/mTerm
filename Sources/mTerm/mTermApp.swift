@@ -22,6 +22,7 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     private let terminalProcesses = TerminalProcessRegistry()
     private let remoteControl = RemoteControl()
     private let pullRequests = SessionPullRequestStore()
+    private lazy var dictation = DictationController(settings: settings)
     private var window: NSWindow?
     private var settingsWindow: NSWindow?
     private var keyDownMonitor: Any?
@@ -66,6 +67,7 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             .environmentObject(terminalProcesses)
             .environmentObject(remoteControl)
             .environmentObject(pullRequests)
+            .environment(\.dictationController, dictation)
 
         let window = MTermWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
@@ -117,6 +119,11 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         agentNotifications.applicationDidBecomeActive()
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        // A held dictation shortcut's key-up never arrives once focus leaves.
+        dictation.applicationResignedActive()
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
@@ -141,6 +148,7 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         workspace.prepareForTermination(settings.quitBehavior)
+        dictation.cancel()
         if let keyDownMonitor {
             NSEvent.removeMonitor(keyDownMonitor)
             self.keyDownMonitor = nil
@@ -179,23 +187,60 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         CursorIntegration.open(directory: directory)
     }
 
+    @objc private func toggleDictation(_ sender: Any?) {
+        guard let sessionID = workspace.selectedSessionID else { return }
+        dictation.toggle(in: sessionID)
+    }
+
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        guard menuItem.action == #selector(openFocusedPaneInCursor(_:)) else { return true }
-        return workspace.focusedPaneDirectory != nil && CursorIntegration.applicationURL != nil
+        switch menuItem.action {
+        case #selector(openFocusedPaneInCursor(_:)):
+            return workspace.focusedPaneDirectory != nil && CursorIntegration.applicationURL != nil
+        case #selector(toggleDictation(_:)):
+            return dictation.isAvailable && workspace.selectedSessionID != nil
+        default:
+            return true
+        }
     }
 
     /// SwiftTerm treats Option as Meta and consumes Option-letter key events
     /// before AppKit can dispatch an Option-only menu equivalent. Handle this
     /// application shortcut ahead of the focused terminal while leaving every
-    /// other Option combination available to the shell.
+    /// other Option combination available to the shell. The dictation
+    /// shortcut is handled here too because Hold mode needs its key-up, which
+    /// a menu key equivalent never reports.
     private func installApplicationShortcuts() {
-        keyDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) {
-            [weak self] event in
-            guard ApplicationKeyboardShortcut.isTogglePaneMaximize(event) else {
-                return event
+        keyDownMonitor = NSEvent.addLocalMonitorForEvents(
+            matching: [.keyDown, .keyUp, .flagsChanged]
+        ) { [weak self] event in
+            guard let self else { return event }
+            switch event.type {
+            case .keyDown:
+                if ApplicationKeyboardShortcut.isTogglePaneMaximize(event) {
+                    workspace.toggleFocusedPaneMaximize()
+                    return nil
+                }
+                if ApplicationKeyboardShortcut.isDictation(event),
+                   event.window === window,
+                   dictation.shortcutKeyDown(
+                       isRepeat: event.isARepeat,
+                       targetSessionID: workspace.selectedSessionID) {
+                    return nil
+                }
+            case .keyUp:
+                if event.keyCode == ApplicationKeyboardShortcut.dictationKeyCode,
+                   dictation.isShortcutPressed {
+                    dictation.shortcutKeyUp()
+                    return nil
+                }
+            case .flagsChanged:
+                if !event.modifierFlags.contains(.command), dictation.isShortcutPressed {
+                    dictation.shortcutKeyUp()
+                }
+            default:
+                break
             }
-            self?.workspace.toggleFocusedPaneMaximize()
-            return nil
+            return event
         }
     }
 
@@ -235,6 +280,7 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             .environmentObject(settings)
             .environmentObject(remoteControl)
             .environmentObject(updatePreferences)
+            .environment(\.dictationController, dictation)
         let hosting = NSHostingView(rootView: content)
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 540, height: 560),
@@ -390,6 +436,18 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         cursorItem.keyEquivalentModifierMask = .command
         cursorItem.target = self
         panesMenu.addItem(cursorItem)
+        if dictation.isSupported {
+            let dictationItem = NSMenuItem(
+                title: "Start or Finish Dictation",
+                action: #selector(toggleDictation(_:)),
+                keyEquivalent: "e")
+            dictationItem.keyEquivalentModifierMask = .command
+            dictationItem.image = NSImage(
+                systemSymbolName: "mic",
+                accessibilityDescription: "Dictation")
+            dictationItem.target = self
+            panesMenu.addItem(dictationItem)
+        }
         panesMenu.addItem(.separator())
         for n in 1...6 {
             let item = NSMenuItem(title: "Pane \(n)",
@@ -440,5 +498,14 @@ enum ApplicationKeyboardShortcut {
         let modifiers = event.modifierFlags
             .intersection([.command, .control, .option, .shift])
         return event.keyCode == 3 && modifiers == .option
+    }
+
+    /// Hardware key code 14 is the ANSI E key, matched physically like ⌥F.
+    static let dictationKeyCode: UInt16 = 14
+
+    static func isDictation(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags
+            .intersection([.command, .control, .option, .shift])
+        return event.keyCode == dictationKeyCode && modifiers == .command
     }
 }

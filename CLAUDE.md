@@ -53,6 +53,7 @@ The manual menu currently owns these app-wide commands:
   showing it is focused, otherwise the last active window switches to it, so
   no window is added. Disabled when Cursor is not installed.
 - Panes ▸ Pane 1…6 — ⌘1…⌘6, in the same visual order as `grid.paneIDs`.
+- Panes ▸ Start or Finish Dictation — ⌘E (macOS 26+ only, see Voice dictation).
 
 - `hosting.sizingOptions = []` is deliberate: without it, each SwiftTerm view's
   intrinsic width propagates up and AppKit grows the *window* when you add a pane.
@@ -524,6 +525,45 @@ only host of shells; the iPad runs its own SwiftTerm emulator and UI.
   (OMP, Claude, and Codex turn it into `[Image #N]`), any other file is an
   inline `@path` mention.
 
+### Voice dictation (`Voice/`, macOS 26+)
+
+Modeled on Orca's dictation, with Apple's on-device engine. The feature is
+gated at runtime (`SystemDictationBackend.isSupported`); the app minimum stays
+macOS 14 and older systems show no mic button, menu item, or Voice tab.
+
+- **Engine:** `AppleDictationRecognizer` wraps `SpeechAnalyzer` +
+  `DictationTranscriber` (not `SpeechTranscriber`, which has no Vietnamese)
+  with volatile results and frequent finalization. Asset install and analysis
+  must build the transcriber from the same `transcriber(localeID:)` so the
+  installed assets match. Missing assets download on first use (pill shows
+  progress) or from Settings ▸ Voice.
+- **Controller:** `DictationController` is runtime-only (never persisted) and
+  owns one session at a time, locked to the pane focused when it started.
+  `DictationSession` bumps `run` on every start/drop/retry; every async
+  callback checks its run so late results never reach a terminal. Only final
+  phrases land; volatile text shows in the pill. Text goes through
+  `DictationText.process` (filler removal, vocabulary, then `terminalSafe`,
+  which turns every control character and line break into a space so
+  dictation can never execute a command by itself). Phrases are spaced from
+  the session's last landed text because a terminal's line cannot be read.
+- **Keys:** ⌘E is matched in the app delegate's local monitor (keyDown,
+  keyUp, and flagsChanged) because Hold mode needs the release. Auto mode is
+  Toggle plus hold-to-talk (≥ 300 ms). While a session targets a pane, its
+  key monitor routes plain Return to "finish, then submit" (Return reaches the
+  PTY only after the last words, through the same Claude submission check as
+  a typed Return) and Escape to cancel. Losing app focus ends a held press.
+- **Rendering:** panes read the controller through
+  `\.dictationController` without observing it; only `DictationPillHost`,
+  `PaneDictationButton`, and the level meter (`DictationMeter`) observe, so
+  audio-rate updates do not re-render every pane.
+- **Failure/retry:** up to 10 minutes of converted audio is kept in memory;
+  a recognizer failure offers Retry, which re-transcribes it and lands only
+  the words after what already landed (`DictationText.remainder`).
+- **Permissions:** `package.sh` writes `NSMicrophoneUsageDescription` and
+  `NSSpeechRecognitionUsageDescription`. An unbundled `swift run` binary has
+  neither, so the backend refuses before touching the microphone instead of
+  letting TCC kill the process.
+
 ### Theme
 
 `Views/Theme.swift` — `MTermTheme` holds the whole "Emerald" dark palette + a
@@ -607,6 +647,8 @@ must continue to:
 - add `@executable_path/../Frameworks` to the executable's rpath;
 - write `SUFeedURL`, `SUPublicEDKey`, `SUEnableAutomaticChecks`, and
   `SUScheduledCheckInterval` to Info.plist;
+- write `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription`
+  for voice dictation;
 - preserve Sparkle's nested signatures, sign the outer app without
   `codesign --deep`, then verify with `codesign --verify --deep --strict`.
 

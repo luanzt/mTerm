@@ -1245,6 +1245,9 @@ private struct TerminalPane: View {
     @EnvironmentObject private var terminalProcesses: TerminalProcessRegistry
     @EnvironmentObject private var remoteControl: RemoteControl
     @EnvironmentObject private var pullRequests: SessionPullRequestStore
+    /// Not observed here: each pane would re-render on every dictation update.
+    /// The pill host and mic button observe it themselves.
+    @Environment(\.dictationController) private var dictation
     let session: SessionRecord
     let isVisible: Bool
     @State private var dropZone: DropZone?
@@ -1263,6 +1266,7 @@ private struct TerminalPane: View {
                                  isFocused: session.id == workspace.selectedSessionID,
                                  searchController: searchController,
                                  remoteControl: remoteControl,
+                                 dictation: dictation,
                                  isFindBarOpen: workspace.findSessionID == session.id,
                                  fontName: settings.terminalFontName,
                                  fontSize: settings.terminalFontSize,
@@ -1337,6 +1341,11 @@ private struct TerminalPane: View {
                             .padding(.bottom, 14)
                         }
                     }
+                    .overlay(alignment: .bottom) {
+                        if let dictation {
+                            DictationPillHost(dictation: dictation, sessionID: session.id)
+                        }
+                    }
             }
             // Header titles and AppKit-backed terminal views may both advertise
             // a wide intrinsic size. Keep the pane locked to the non-animated
@@ -1405,6 +1414,13 @@ private struct TerminalPane: View {
             paneIdentity
                 .layoutPriority(1)
             Spacer(minLength: 6)
+            if let dictation, dictation.isAvailable {
+                PaneDictationButton(
+                    dictation: dictation,
+                    settings: settings,
+                    sessionID: session.id,
+                    onFocus: { workspace.selectedSessionID = session.id })
+            }
             if let shortcutNumber = workspace.shortcutNumber(for: session.id) {
                 PaneShortcutBadge(number: shortcutNumber)
             }

@@ -51,7 +51,16 @@ final class AppSettings: ObservableObject {
         static let quitBehavior = "mterm.settings.quitBehavior"
         static let themeID = "mterm.settings.themeID"
         static let scrollbackLines = "mterm.settings.scrollbackLines"
+        static let voiceEnabled = "mterm.settings.voice.enabled"
+        static let dictationMode = "mterm.settings.voice.dictationMode"
+        static let dictationSilenceStop = "mterm.settings.voice.stopAfterSilence"
+        static let dictationLocaleID = "mterm.settings.voice.localeID"
+        static let dictationMicrophoneUID = "mterm.settings.voice.microphoneUID"
+        static let dictationRemovesFillerWords = "mterm.settings.voice.removeFillerWords"
+        static let dictationVocabulary = "mterm.settings.voice.vocabulary"
     }
+
+    static let defaultDictationLocaleID = "vi-VN"
 
     private let defaults: UserDefaults
 
@@ -129,6 +138,40 @@ final class AppSettings: ObservableObject {
         }
     }
 
+    /// Voice dictation (macOS 26+). Off hides the mic buttons and lets ⌘E through.
+    @Published var voiceEnabled: Bool {
+        didSet { defaults.set(voiceEnabled, forKey: Key.voiceEnabled) }
+    }
+
+    @Published var dictationMode: DictationShortcutMode {
+        didSet { defaults.set(dictationMode.rawValue, forKey: Key.dictationMode) }
+    }
+
+    @Published var dictationSilenceStop: DictationSilenceStop {
+        didSet { defaults.set(dictationSilenceStop.rawValue, forKey: Key.dictationSilenceStop) }
+    }
+
+    /// BCP 47 identifier of the dictation language, such as "vi-VN".
+    @Published var dictationLocaleID: String {
+        didSet { defaults.set(dictationLocaleID, forKey: Key.dictationLocaleID) }
+    }
+
+    /// Core Audio UID of the dictation microphone; nil follows the system default.
+    @Published var dictationMicrophoneUID: String? {
+        didSet { defaults.set(dictationMicrophoneUID, forKey: Key.dictationMicrophoneUID) }
+    }
+
+    @Published var dictationRemovesFillerWords: Bool {
+        didSet { defaults.set(dictationRemovesFillerWords, forKey: Key.dictationRemovesFillerWords) }
+    }
+
+    @Published var dictationVocabulary: [DictationTerm] {
+        didSet {
+            let normalized = DictationTerm.normalized(dictationVocabulary)
+            defaults.set(try? JSONEncoder().encode(normalized), forKey: Key.dictationVocabulary)
+        }
+    }
+
     var opensNewTerminalsInSplit: Bool { newTerminalPlacement == .newSplit }
 
     init(defaults: UserDefaults = .standard) {
@@ -175,6 +218,20 @@ final class AppSettings: ObservableObject {
             .flatMap(MTermThemeID.init(rawValue:)) ?? .emerald
         themeID = storedTheme
         MTermTheme.current = storedTheme.palette
+
+        voiceEnabled = defaults.object(forKey: Key.voiceEnabled) as? Bool ?? true
+        dictationMode = defaults.string(forKey: Key.dictationMode)
+            .flatMap(DictationShortcutMode.init(rawValue:)) ?? .auto
+        dictationSilenceStop = (defaults.object(forKey: Key.dictationSilenceStop) as? Int)
+            .flatMap(DictationSilenceStop.init(rawValue:)) ?? .seconds60
+        dictationLocaleID = defaults.string(forKey: Key.dictationLocaleID)
+            .flatMap { $0.isEmpty ? nil : $0 } ?? Self.defaultDictationLocaleID
+        dictationMicrophoneUID = defaults.string(forKey: Key.dictationMicrophoneUID)
+        dictationRemovesFillerWords = defaults.object(
+            forKey: Key.dictationRemovesFillerWords) as? Bool ?? true
+        dictationVocabulary = defaults.data(forKey: Key.dictationVocabulary)
+            .flatMap { try? JSONDecoder().decode([DictationTerm].self, from: $0) }
+            .map(DictationTerm.normalized) ?? []
     }
 
     func terminalFont() -> NSFont {

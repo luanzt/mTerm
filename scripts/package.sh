@@ -80,6 +80,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>SUPublicEDKey</key><string>$SPARKLE_PUBLIC_KEY</string>
     <key>SUEnableAutomaticChecks</key><true/>
     <key>SUScheduledCheckInterval</key><integer>86400</integer>
+    <key>NSMicrophoneUsageDescription</key><string>mTerm uses the microphone for voice dictation into terminal panes. Speech is transcribed on this Mac.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>mTerm transcribes your voice dictation on this Mac.</string>
 </dict>
 </plist>
 PLIST

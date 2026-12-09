@@ -16,6 +16,10 @@ struct SettingsView: View {
                 .tabItem { Label("ANSI Colors", systemImage: "paintpalette") }
             RemoteSettingsView()
                 .tabItem { Label("Remote", systemImage: "ipad.landscape") }
+            if #available(macOS 26, *) {
+                VoiceSettingsView()
+                    .tabItem { Label("Voice", systemImage: "mic") }
+            }
             UpdateSettingsView()
                 .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
         }

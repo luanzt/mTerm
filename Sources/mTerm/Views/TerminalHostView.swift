@@ -9,6 +9,9 @@ struct TerminalHostView: NSViewRepresentable {
     let searchController: TerminalSearchController
     /// Streams this session to paired remote clients and applies their grid.
     let remoteControl: RemoteControl
+    /// Receives dictated text for this session and intercepts Return/Escape
+    /// while a dictation targets it.
+    let dictation: DictationController?
     let isFindBarOpen: Bool
     let fontName: String
     let fontSize: Double
@@ -87,6 +90,9 @@ struct TerminalHostView: NSViewRepresentable {
         context.coordinator.terminal = terminal
         searchController.terminalView = terminal
         remoteControl.register(terminal, for: session.id)
+        context.coordinator.sessionID = session.id
+        context.coordinator.dictation = dictation
+        dictation?.register(context.coordinator, for: session.id)
         context.coordinator.unregisterRemote = { [weak remoteControl, weak terminal, id = session.id] in
             MainActor.assumeIsolated {
                 guard let remoteControl, let terminal else { return }
@@ -137,6 +143,13 @@ struct TerminalHostView: NSViewRepresentable {
             // Typing on the Mac takes the pane back from a remote client before
             // the key reaches the PTY at the restored size.
             terminal.noteLocalInteraction()
+            let consumedByDictation = MainActor.assumeIsolated {
+                dictation?.handleTerminalKey(
+                    keyCode: event.keyCode,
+                    modifierFlags: event.modifierFlags,
+                    sessionID: context.coordinator.sessionID) == true
+            }
+            if consumedByDictation { return nil }
             let foregroundCommand = context.coordinator.foregroundCommand
             if TerminalKeyboardInput.isAgentSubmission(
                 keyCode: event.keyCode,
@@ -362,6 +375,9 @@ struct TerminalHostView: NSViewRepresentable {
         coordinator.cancelPendingTitleUpdate()
         nsView.processDelegate = nil
         coordinator.unregisterRemote()
+        MainActor.assumeIsolated {
+            coordinator.dictation?.unregister(coordinator, for: coordinator.sessionID)
+        }
         if let observer = coordinator.frameObserver {
             NotificationCenter.default.removeObserver(observer)
             coordinator.frameObserver = nil
@@ -382,9 +398,11 @@ struct TerminalHostView: NSViewRepresentable {
 
     // MARK: Coordinator
 
-    final class Coordinator: NSObject, LocalProcessTerminalViewDelegate {
+    final class Coordinator: NSObject, LocalProcessTerminalViewDelegate, DictationTerminalSink {
         let restoreCommandCoordinator: TerminalRestoreCommandCoordinator
         var terminal: LocalProcessTerminalView?
+        var sessionID = UUID()
+        weak var dictation: DictationController?
         var didStartProcess = false
         var frameObserver: NSObjectProtocol?
         var unregisterRemote: () -> Void = {}
@@ -578,6 +596,35 @@ struct TerminalHostView: NSViewRepresentable {
             pendingTitleUpdate = nil
         }
 
+        @MainActor
+        func insertDictation(_ text: String) -> Bool {
+            guard didStartProcess, let terminal else { return false }
+            (terminal as? FileDroppableTerminalView)?.noteLocalInteraction()
+            terminal.send(TerminalDictationInput.bytes(
+                for: text,
+                bracketedPaste: terminal.getTerminal().bracketedPasteMode))
+            return true
+        }
+
+        /// The Return the user pressed while dictating, delivered after the last
+        /// words landed. It counts as a Claude submission exactly like a typed one.
+        @MainActor
+        func submitDictationReturn() {
+            guard didStartProcess, let terminal else { return }
+            (terminal as? FileDroppableTerminalView)?.noteLocalInteraction()
+            if TerminalKeyboardInput.isAgentSubmission(
+                keyCode: 36,
+                modifierFlags: [],
+                foregroundCommand: foregroundCommand,
+                isAgentInputMode: terminal.getTerminal().bracketedPasteMode,
+                isClaudeResponseExpected: isClaudeResponseExpected,
+                agentActivationUptime: agentActivationUptime
+            ) {
+                isClaudeResponseExpected = false
+                onAgentInputSubmitted()
+            }
+            terminal.send([0x0D])
+        }
     }
 }
 
@@ -988,6 +1035,18 @@ enum TerminalFileDrop {
             let literal = String(character)
             return result.replacingOccurrences(of: literal, with: "\\" + literal)
         }
+    }
+}
+
+enum TerminalDictationInput {
+    /// Dictated text is already free of control characters. Bracketed paste,
+    /// when the program asked for it, also keeps characters such as "?" from
+    /// triggering a TUI's single-key shortcuts.
+    static func bytes(for text: String, bracketedPaste: Bool) -> [UInt8] {
+        guard bracketedPaste else { return Array(text.utf8) }
+        return EscapeSequences.bracketedPasteStart
+            + Array(text.utf8)
+            + EscapeSequences.bracketedPasteEnd
     }
 }
 
