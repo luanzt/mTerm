@@ -586,8 +586,11 @@ private struct SessionSidebarRow: View {
                 }
             }
             Spacer()
-            // Only agent sessions show their PR; plain shells in the same
-            // checkout would otherwise all repeat the same badge.
+            // Only agent sessions show their ticket and PR; plain shells in the
+            // same checkout would otherwise all repeat the same badges.
+            if isAgentSession, let issue = pullRequests.linearIssues[session.id] {
+                LinearIssueBadge(issue: issue)
+            }
             if isAgentSession, let pullRequest = pullRequests.pullRequests[session.id] {
                 PullRequestBadge(pullRequest: pullRequest)
             }
@@ -796,11 +799,10 @@ private struct SessionReorderDropDelegate: DropDelegate {
     }
 }
 
-/// A session's pull request number in GitHub's state color; clicking opens it.
+/// A session's pull request as GitHub's PR glyph in the state color; clicking
+/// opens it.
 private struct PullRequestBadge: View {
-    @EnvironmentObject private var settings: AppSettings
     let pullRequest: SessionPullRequest
-    @State private var isHovering = false
 
     private var color: Color {
         switch pullRequest.state {
@@ -821,24 +823,59 @@ private struct PullRequestBadge: View {
     }
 
     var body: some View {
+        SessionLinkBadge(
+            url: pullRequest.url,
+            color: color,
+            help: "Pull request #\(pullRequest.number) (\(stateName)) — open on GitHub"
+        ) { diameter in
+            GitPullRequestGlyph()
+                .stroke(color, style: StrokeStyle(
+                    lineWidth: diameter * 0.6 / 12, lineCap: .round, lineJoin: .round))
+                .frame(width: diameter * 0.6, height: diameter * 0.6)
+        }
+    }
+}
+
+/// The Linear ticket a session's branch is named after; clicking opens it.
+private struct LinearIssueBadge: View {
+    let issue: SessionLinearIssue
+
+    var body: some View {
+        SessionLinkBadge(
+            url: issue.url,
+            color: MTermTheme.linearIssue,
+            help: "\(issue.identifier) — open in Linear"
+        ) { diameter in
+            LinearLogo()
+                .fill(MTermTheme.linearIssue)
+                .frame(width: diameter * 0.5, height: diameter * 0.5)
+        }
+    }
+}
+
+/// A round sidebar badge whose circle is a translucent wash of its color and
+/// brightens on hover; clicking opens the link.
+private struct SessionLinkBadge<Glyph: View>: View {
+    @EnvironmentObject private var settings: AppSettings
+    let url: URL
+    let color: Color
+    let help: String
+    @ViewBuilder let glyph: (CGFloat) -> Glyph
+    @State private var isHovering = false
+
+    var body: some View {
+        let diameter = CGFloat(settings.sidebarFontSize + 6)
         Button {
-            NSWorkspace.shared.open(pullRequest.url)
+            NSWorkspace.shared.open(url)
         } label: {
-            Text(verbatim: "#\(pullRequest.number)")
-                .font(SidebarFont.font(
-                    size: CGFloat(max(9, settings.sidebarFontSize - 2)),
-                    weight: .semibold,
-                    monospaced: true))
-                .foregroundStyle(color)
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(
-                    Capsule().fill(color.opacity(isHovering ? 0.28 : 0.16)))
-                .contentShape(Capsule())
+            glyph(diameter)
+                .frame(width: diameter, height: diameter)
+                .background(Circle().fill(color.opacity(isHovering ? 0.28 : 0.16)))
+                .contentShape(Circle())
         }
         .buttonStyle(.borderless)
         .fixedSize()
-        .help("Pull request #\(pullRequest.number) (\(stateName)) — open on GitHub")
+        .help(help)
         .onHover { isHovering = $0 }
     }
 }
@@ -983,6 +1020,36 @@ struct ClaudeLogo: Shape {
 /// the same lightweight path renderer as `ClaudeLogo`.
 struct OpenAILogo: Shape {
     static let pathData = "M9.205 8.658 L9.205 6.398 C9.205 6.208 9.277 6.065 9.443 5.97 L13.986 3.354 C14.605 2.997 15.342 2.831 16.103 2.831 C18.957 2.831 20.765 5.043 20.765 7.397 C20.765 7.564 20.765 7.754 20.741 7.944 L16.031 5.185 C15.7699 5.0188 15.4361 5.0188 15.175 5.185 L9.205 8.658 Z M19.814 17.458 L19.814 12.06 C19.814 11.727 19.671 11.49 19.385 11.323 L13.415 7.85 L15.365 6.732 C15.5094 6.637 15.6966 6.637 15.841 6.732 L20.384 9.349 C21.693 10.109 22.573 11.727 22.573 13.297 C22.573 15.105 21.503 16.77 19.813 17.46 Z M7.802 12.703 L5.852 11.561 C5.685 11.466 5.613 11.323 5.613 11.133 L5.613 5.899 C5.613 3.354 7.563 1.427 10.204 1.427 C11.204 1.427 12.131 1.76 12.916 2.355 L8.23 5.067 C7.945 5.233 7.802 5.471 7.802 5.804 L7.802 12.702 Z M12 15.128 L9.205 13.558 L9.205 10.228 L12 8.658 L14.795 10.228 L14.795 13.558 L12 15.128 Z M13.796 22.358 C12.796 22.358 11.869 22.026 11.084 21.431 L15.77 18.719 C16.055 18.553 16.198 18.315 16.198 17.982 L16.198 11.084 L18.172 12.226 C18.339 12.321 18.41 12.464 18.41 12.654 L18.41 17.887 C18.41 20.432 16.436 22.359 13.796 22.359 Z M8.159 17.055 L3.615 14.438 C2.307 13.677 1.427 12.06 1.427 10.49 C1.4207 8.6652 2.5214 7.0187 4.21 6.327 L4.21 11.75 C4.21 12.083 4.353 12.321 4.638 12.488 L10.585 15.937 L8.635 17.055 C8.4906 17.1503 8.3034 17.1503 8.159 17.055 Z M7.897 20.955 C5.209 20.955 3.235 18.934 3.235 16.436 C3.235 16.246 3.259 16.056 3.282 15.866 L7.968 18.576 C8.254 18.743 8.539 18.743 8.824 18.576 L14.794 15.128 L14.794 17.388 C14.794 17.578 14.724 17.721 14.557 17.816 L10.014 20.432 C9.395 20.789 8.658 20.955 7.897 20.955 Z M13.796 23.785 C16.6215 23.7852 19.0571 21.7973 19.623 19.029 C22.287 18.339 24 15.84 24 13.296 C24 11.631 23.287 10.014 22.002 8.848 C22.121 8.348 22.192 7.849 22.192 7.35 C22.192 3.949 19.433 1.403 16.246 1.403 C15.604 1.403 14.986 1.498 14.366 1.713 C13.256 0.6204 11.7625 0.0056 10.205 0 C7.3792 -0.0001 4.9435 1.9883 4.378 4.757 C1.713 5.447 0 7.945 0 10.49 C0 12.156 0.713 13.773 1.998 14.938 C1.879 15.438 1.808 15.938 1.808 16.437 C1.808 19.838 4.567 22.383 7.754 22.383 C8.396 22.383 9.014 22.288 9.634 22.074 C10.7441 23.167 12.2381 23.7819 13.796 23.787 Z"
+
+    func path(in rect: CGRect) -> Path {
+        absoluteSVGPath(Self.pathData, in: rect)
+    }
+}
+
+/// Lucide's `git-pull-request` icon (viewBox 0 0 24 24), drawn for stroking
+/// with a line width of 1/12 of the frame like the source's 2-unit stroke.
+struct GitPullRequestGlyph: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.addEllipse(in: CGRect(x: 15, y: 15, width: 6, height: 6))
+        path.addEllipse(in: CGRect(x: 3, y: 3, width: 6, height: 6))
+        path.move(to: CGPoint(x: 13, y: 6))
+        path.addLine(to: CGPoint(x: 16, y: 6))
+        path.addArc(tangent1End: CGPoint(x: 18, y: 6), tangent2End: CGPoint(x: 18, y: 8), radius: 2)
+        path.addLine(to: CGPoint(x: 18, y: 15))
+        path.move(to: CGPoint(x: 6, y: 9))
+        path.addLine(to: CGPoint(x: 6, y: 21))
+        let scale = min(rect.width, rect.height) / 24
+        return path.applying(CGAffineTransform(
+            translationX: rect.midX - 12 * scale, y: rect.midY - 12 * scale)
+            .scaledBy(x: scale, y: scale))
+    }
+}
+
+/// The Linear mark from its brand SVG (viewBox 0 0 100 100), normalized to
+/// absolute M/L/C/Z commands in the shared 24×24 space.
+struct LinearLogo: Shape {
+    static let pathData = "M0.294 14.765 C0.241 14.538 0.512 14.394 0.677 14.56 L9.44 23.323 C9.606 23.488 9.462 23.759 9.235 23.706 C4.812 22.669 1.331 19.188 0.294 14.765 Z M0 11.253 C-0.004 11.321 0.022 11.388 0.07 11.436 L12.564 23.93 C12.612 23.978 12.679 24.004 12.747 24 C13.315 23.964 13.873 23.889 14.418 23.777 C14.601 23.74 14.665 23.514 14.532 23.382 L0.618 9.468 C0.486 9.335 0.26 9.399 0.223 9.582 C0.111 10.127 0.036 10.685 0 11.253 Z M1.011 7.129 C0.971 7.219 0.991 7.324 1.06 7.393 L16.607 22.94 C16.676 23.009 16.781 23.029 16.871 22.989 C17.299 22.798 17.715 22.583 18.115 22.345 C18.248 22.267 18.268 22.084 18.159 21.975 L2.025 5.841 C1.916 5.732 1.734 5.752 1.655 5.885 C1.417 6.285 1.202 6.701 1.011 7.129 Z M3.038 4.338 C2.949 4.249 2.944 4.106 3.027 4.013 C5.227 1.55 8.427 0 11.988 0 C18.622 0 24 5.378 24 12.012 C24 15.573 22.45 18.773 19.987 20.973 C19.894 21.056 19.751 21.051 19.662 20.962 L3.038 4.338 Z"
 
     func path(in rect: CGRect) -> Path {
         absoluteSVGPath(Self.pathData, in: rect)

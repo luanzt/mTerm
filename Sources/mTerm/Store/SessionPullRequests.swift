@@ -33,6 +33,20 @@ struct SessionPullRequest: Equatable {
     }
 }
 
+/// The Bookclubz Linear ticket a session's branch is named after
+/// (`feature/boo-1835-…`), shown beside the session in the sidebar.
+struct SessionLinearIssue: Equatable {
+    let identifier: String
+    let url: URL
+
+    init?(branch: String) {
+        guard let match = branch.firstMatch(of: #/(?i)(?:^|[^a-z0-9])boo-([0-9]+)(?![0-9])/#)
+        else { return nil }
+        identifier = "BOO-\(match.1)"
+        url = URL(string: "https://linear.app/bookclubz/issue/\(identifier)")!
+    }
+}
+
 /// Looks up the pull request for a directory's checked-out branch through the
 /// user's `gh` CLI. Without `gh` (or its login) the lookup is simply
 /// unavailable, so the sidebar shows nothing rather than an error.
@@ -61,10 +75,7 @@ enum PullRequestLookup {
     }
 
     static func lookup(in directory: String) -> Outcome {
-        // A GUI app's PATH lacks Homebrew; find gh first so a Mac without the
-        // developer tools never reaches /usr/bin/git's install prompt.
-        guard let gh = executable(named: "gh") else { return .unavailable }
-        let git = executable(named: "git") ?? URL(fileURLWithPath: "/usr/bin/git")
+        guard let gh = executable(named: "gh"), let git else { return .unavailable }
         guard featureBranch(in: directory, git: git) != nil else { return .none }
         let result = run(gh, ["pr", "view", "--json", "number,state,isDraft,url"], in: directory)
         if result.status == 0 {
@@ -75,11 +86,10 @@ enum PullRequestLookup {
     }
 
     /// The checked-out branch, `""` when HEAD is detached or the directory is
-    /// not a repository, or nil without `gh` (no badge could change anyway).
+    /// not a repository, or nil without git (no badge could change anyway).
     static func currentBranch(in directory: String) async -> String? {
         await Task.detached(priority: .utility) { () -> String? in
-            guard executable(named: "gh") != nil else { return nil }
-            let git = executable(named: "git") ?? URL(fileURLWithPath: "/usr/bin/git")
+            guard let git else { return nil }
             return headBranch(in: directory, git: git) ?? ""
         }.value
     }
@@ -108,6 +118,14 @@ enum PullRequestLookup {
             .map { URL(fileURLWithPath: $0).appendingPathComponent(name) }
             .first { FileManager.default.isExecutableFile(atPath: $0.path) }
     }
+
+    /// A GUI app's PATH lacks Homebrew, so prefer its git; Apple's
+    /// /usr/bin/git is used only once the developer tools are installed, so a
+    /// Mac without them never reaches its install prompt.
+    private static let git: URL? = executable(named: "git") ?? {
+        let developerDirectory = run(URL(fileURLWithPath: "/usr/bin/xcode-select"), ["-p"], in: "/")
+        return developerDirectory.status == 0 ? URL(fileURLWithPath: "/usr/bin/git") : nil
+    }()
 
     private static func run(
         _ executable: URL,
@@ -151,14 +169,17 @@ enum PullRequestLookup {
     }
 }
 
-/// Keeps each session's pull request current. Lookups run per working
-/// directory when a session appears or changes directory, when it is selected,
-/// when its agent finishes a turn (the turn may have just opened the PR), when
-/// a shell command leaves the checkout on another branch, and on a slow timer
-/// so a merge shows up without any interaction.
+/// Keeps each session's pull request and Linear ticket current. Lookups run
+/// per working directory when a session appears or changes directory, when it
+/// is selected, when its agent finishes a turn (the turn may have just opened
+/// the PR or switched branches), when a shell command leaves the checkout on
+/// another branch, and on a slow timer so a merge shows up without any
+/// interaction. The ticket comes from the branch name alone, so it needs only
+/// git, not `gh`.
 @MainActor
 final class SessionPullRequestStore: ObservableObject {
     @Published private(set) var pullRequests: [SessionRecord.ID: SessionPullRequest] = [:]
+    @Published private(set) var linearIssues: [SessionRecord.ID: SessionLinearIssue] = [:]
 
     private static let periodicInterval: TimeInterval = 180
     /// Selecting rows in quick succession must not respawn gh for each click.
@@ -196,7 +217,10 @@ final class SessionPullRequestStore: ObservableObject {
             .scan((Set<SessionRecord.ID>(), Set<SessionRecord.ID>())) { ($0.1, $1) }
             .map { previous, current in previous.subtracting(current) }
             .filter { !$0.isEmpty }
-            .sink { [weak self] finished in self?.refresh(finished) }
+            .sink { [weak self] finished in
+                self?.refresh(finished)
+                for id in finished { self?.checkBranch(of: id) }
+            }
             .store(in: &cancellables)
         timer = Timer.scheduledTimer(withTimeInterval: Self.periodicInterval, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -213,7 +237,11 @@ final class SessionPullRequestStore: ObservableObject {
         for id in pullRequests.keys where current[id] == nil || moved.contains(id) {
             pullRequests[id] = nil
         }
+        for id in linearIssues.keys where current[id] == nil || moved.contains(id) {
+            linearIssues[id] = nil
+        }
         refresh(Set(moved))
+        for id in moved { checkBranch(of: id) }
     }
 
     func refresh<S: Sequence>(_ ids: S, minimumAge: TimeInterval = 0) where S.Element == SessionRecord.ID {
@@ -233,22 +261,24 @@ final class SessionPullRequestStore: ObservableObject {
         }
     }
 
-    /// Re-reads the session's branch after a shell command finishes. A switch
-    /// drops the old branch's badge at once, then looks up the new branch's PR.
+    /// Re-reads the session's branch: it names the Linear ticket, and a switch
+    /// drops the old branch's PR badge at once, then looks up the new branch's PR.
     func checkBranch(of id: SessionRecord.ID) {
         guard let directory = directories[id], !branchChecks.contains(directory) else { return }
         branchChecks.insert(directory)
         Task {
             let branch = await currentBranch(directory)
             branchChecks.remove(directory)
-            guard let branch, branches[directory] != branch else { return }
-            let previous = branches.updateValue(branch, forKey: directory)
+            guard let branch else { return }
+            // Read after the await: sessions may have moved into or out of it.
             let ids = directories.filter { $0.value == directory }.map(\.key)
-            // The first reading only learns the branch; the badge from the
-            // initial lookup is still right unless the lookup disagrees.
-            if previous != nil {
-                for id in ids where pullRequests[id] != nil { pullRequests[id] = nil }
-            }
+            let issue = SessionLinearIssue(branch: branch)
+            for id in ids where linearIssues[id] != issue { linearIssues[id] = issue }
+            // The first reading only learns the branch; the lookup started
+            // with it when the session appeared already covers that branch.
+            guard let previous = branches.updateValue(branch, forKey: directory),
+                  previous != branch else { return }
+            for id in ids where pullRequests[id] != nil { pullRequests[id] = nil }
             refresh(ids)
         }
     }

@@ -51,12 +51,24 @@ final class SessionPullRequestTests: XCTestCase {
         XCTAssertNil(PullRequestLookup.featureBranch(in: repo.path, git: git))
     }
 
+    func testLinearIssueComesFromBooBranchNames() {
+        func identifier(_ branch: String) -> String? { SessionLinearIssue(branch: branch)?.identifier }
+        XCTAssertEqual(identifier("feature/boo-1835-new-member-fixes"), "BOO-1835")
+        XCTAssertEqual(identifier("fix/BOO-12"), "BOO-12")
+        XCTAssertEqual(identifier("boo-7_hotfix"), "BOO-7")
+        XCTAssertNil(identifier("feature/taboo-12"))
+        XCTAssertNil(identifier("feature/boo-"))
+        XCTAssertNil(identifier("develop"))
+        XCTAssertEqual(SessionLinearIssue(branch: "feature/boo-1835")?.url.absoluteString,
+                       "https://linear.app/bookclubz/issue/BOO-1835")
+    }
+
     @MainActor
     func testStoreKeepsBadgeWhenGitHubIsUnavailableAndDropsItWhenSessionMoves() async throws {
         let pullRequest = SessionPullRequest(
             number: 3083, state: .open, url: URL(string: "https://github.com/o/r/pull/3083")!)
         var outcomes: [String: PullRequestLookup.Outcome] = ["/repo": .found(pullRequest)]
-        let store = SessionPullRequestStore { outcomes[$0] ?? .none }
+        let store = SessionPullRequestStore(lookup: { outcomes[$0] ?? .none }, currentBranch: { _ in nil })
         var session = SessionRecord.shell(workingDirectory: "/repo")
 
         store.sessionsChanged([session])
@@ -80,11 +92,11 @@ final class SessionPullRequestTests: XCTestCase {
     }
 
     @MainActor
-    func testBranchSwitchReplacesBadgeAndUnchangedBranchSkipsGitHub() async throws {
+    func testBranchSwitchReplacesBadgesAndUnchangedBranchSkipsGitHub() async throws {
         let url = URL(string: "https://github.com/o/r/pull/1")!
         let first = SessionPullRequest(number: 1, state: .open, url: url)
         let second = SessionPullRequest(number: 2, state: .draft, url: url)
-        var branch = "feature/a"
+        var branch = "feature/boo-1588-a"
         var outcome = PullRequestLookup.Outcome.found(first)
         var lookups = 0
         let store = SessionPullRequestStore(
@@ -93,25 +105,30 @@ final class SessionPullRequestTests: XCTestCase {
         let session = SessionRecord.shell(workingDirectory: "/repo")
 
         store.sessionsChanged([session])
-        try await waitUntil { store.pullRequests[session.id] == first }
-        store.checkBranch(of: session.id)
-        try await waitUntil { lookups == 2 }
+        try await waitUntil {
+            store.pullRequests[session.id] == first
+                && store.linearIssues[session.id]?.identifier == "BOO-1588"
+        }
 
         store.checkBranch(of: session.id)
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertEqual(lookups, 2, "Same branch must not spawn gh")
+        XCTAssertEqual(lookups, 1, "Same branch must not spawn gh")
         XCTAssertEqual(store.pullRequests[session.id], first)
 
         branch = "feature/b"
         outcome = .unavailable
         store.checkBranch(of: session.id)
-        try await waitUntil { lookups == 3 }
+        try await waitUntil { lookups == 2 }
         XCTAssertNil(store.pullRequests[session.id], "The old branch's PR is dropped even offline")
+        XCTAssertNil(store.linearIssues[session.id], "A branch without a ticket shows none")
 
         outcome = .found(second)
-        branch = "feature/c"
+        branch = "feature/boo-1600-c"
         store.checkBranch(of: session.id)
-        try await waitUntil { store.pullRequests[session.id] == second }
+        try await waitUntil {
+            store.pullRequests[session.id] == second
+                && store.linearIssues[session.id]?.identifier == "BOO-1600"
+        }
     }
 
     @MainActor

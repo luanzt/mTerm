@@ -217,14 +217,17 @@ constraints learned the hard way:
   wider than a split pane; allowing either the title or SwiftTerm's intrinsic
   width to win makes the next pane appear to overlap the existing one.
 - Agent session rows (Claude Code, Codex, OMP; never plain shells or workspace
-  folder rows), visible in a pane or not, show the pull request for
-  the branch checked out in the session's working directory, colored by GitHub
-  state; clicking opens it. `SessionPullRequestStore`
-  (Store/SessionPullRequests.swift) runs `gh pr view` per directory when a
-  session appears or changes directory, on selection (throttled), when an agent
-  turn ends, and every 3 minutes. Trunk branches (`main`/`master`/`develop` and
-  `origin/HEAD`) never show one. Without `gh` or network it keeps the last badge
-  instead of clearing it.
+  folder rows), visible in a pane or not, show round badges for the branch
+  checked out in the session's working directory: the Bookclubz Linear ticket
+  the branch names (`boo-<n>` → `linear.app/bookclubz/issue/BOO-<n>`), then the
+  pull request as a PR glyph colored by GitHub state; clicking opens either.
+  `SessionPullRequestStore` (Store/SessionPullRequests.swift) runs
+  `gh pr view` per directory when a session appears or changes directory, on
+  selection (throttled), when an agent turn ends, and every 3 minutes, and
+  re-reads the branch (git only, so the ticket works without `gh`) when a
+  session appears or moves, an agent turn ends, or a shell command finishes.
+  Trunk branches (`main`/`master`/`develop` and `origin/HEAD`) never show a PR.
+  Without `gh` or network it keeps the last PR badge instead of clearing it.
 
 ### Terminal bridge: `TerminalHostView.swift`
 

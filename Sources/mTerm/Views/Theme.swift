@@ -185,6 +185,7 @@ enum MTermTheme {
     static let pullRequestDraft = Color(hex: 0x8B949E)
     static let pullRequestMerged = Color(hex: 0xA371F7)
     static let pullRequestClosed = Color(hex: 0xF85149)
+    static let linearIssue = Color(hex: 0xD4D7DD)  // sidebar Linear ticket badge
 
     /// Opacity applied to an unfocused pane — deliberately gentle so terminal
     /// text stays readable.
