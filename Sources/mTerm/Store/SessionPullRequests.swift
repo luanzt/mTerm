@@ -71,7 +71,7 @@ enum PullRequestLookup {
     ]
 
     static func pullRequest(in directory: String) async -> Outcome {
-        await Task.detached(priority: .utility) { lookup(in: directory) }.value
+        await perform(on: gitHubQueue) { lookup(in: directory) }
     }
 
     static func lookup(in directory: String) -> Outcome {
@@ -88,10 +88,26 @@ enum PullRequestLookup {
     /// The checked-out branch, `""` when HEAD is detached or the directory is
     /// not a repository, or nil without git (no badge could change anyway).
     static func currentBranch(in directory: String) async -> String? {
-        await Task.detached(priority: .utility) { () -> String? in
+        await perform(on: gitQueue) { () -> String? in
             guard let git else { return nil }
             return headBranch(in: directory, git: git) ?? ""
-        }.value
+        }
+    }
+
+    /// Lookups block on child processes, so they run one at a time on these
+    /// serial queues instead of the Swift concurrency pool: a restore starts
+    /// one per session, and blocking every pool thread starves GCD until no
+    /// terminal reads its PTY. Branch reads never wait behind a slow `gh`.
+    private static let gitQueue = DispatchQueue(label: "mterm.pull-requests.git", qos: .utility)
+    private static let gitHubQueue = DispatchQueue(label: "mterm.pull-requests.gh", qos: .utility)
+
+    private static func perform<T: Sendable>(
+        on queue: DispatchQueue,
+        _ work: @escaping @Sendable () -> T
+    ) async -> T {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
     }
 
     /// The checked-out branch, unless HEAD is detached or on a trunk branch.
@@ -143,8 +159,9 @@ enum PullRequestLookup {
         environment["GH_NO_UPDATE_NOTIFIER"] = "1"
         environment["GIT_TERMINAL_PROMPT"] = "0"
         process.environment = environment
-        let output = Pipe()
-        let error = Pipe()
+        guard let output = temporaryCapture(), let error = temporaryCapture() else {
+            return (-1, Data(), Data())
+        }
         process.standardOutput = output
         process.standardError = error
         process.standardInput = FileHandle.nullDevice
@@ -153,19 +170,28 @@ enum PullRequestLookup {
         } catch {
             return (-1, Data(), Data())
         }
-        // Terminating closes both pipes, which ends the reads below.
         let timeout = DispatchWorkItem { process.terminate() }
         DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timeout)
-        var errorData = Data()
-        let errorRead = DispatchWorkItem {
-            errorData = error.fileHandleForReading.readDataToEndOfFile()
-        }
-        DispatchQueue.global().async(execute: errorRead)
-        let outputData = output.fileHandleForReading.readDataToEndOfFile()
-        errorRead.wait()
         process.waitUntilExit()
         timeout.cancel()
-        return (process.terminationStatus, outputData, errorData)
+        return (process.terminationStatus, contents(of: output), contents(of: error))
+    }
+
+    /// An already-unlinked temporary file for a child's output. Unlike a pipe
+    /// it needs no concurrent reader and always reaches its end once the child
+    /// exits, even if a shell forked meanwhile inherited it; O_CLOEXEC keeps
+    /// terminals from inheriting it in the first place.
+    private static func temporaryCapture() -> FileHandle? {
+        var template = Array((NSTemporaryDirectory() + "mterm-lookup.XXXXXX").utf8CString)
+        let descriptor = mkostemp(&template, O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        unlink(template)
+        return FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    }
+
+    private static func contents(of capture: FileHandle) -> Data {
+        try? capture.seek(toOffset: 0)
+        return (try? capture.readToEnd()) ?? Data()
     }
 }
 

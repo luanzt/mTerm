@@ -63,6 +63,26 @@ final class SessionPullRequestTests: XCTestCase {
                        "https://linear.app/bookclubz/issue/BOO-1835")
     }
 
+    /// Restoring a workspace reads every session's branch at once. Those
+    /// reads must finish even when they outnumber the CPU cores; blocking the
+    /// Swift concurrency pool on them starved GCD, so terminals never read
+    /// their PTYs and restored panes stayed blank.
+    func testConcurrentBranchReadsOutnumberingCoresComplete() async throws {
+        let directory = FileManager.default.currentDirectoryPath
+        let count = ProcessInfo.processInfo.activeProcessorCount * 3
+        let finished = expectation(description: "branch reads finish")
+        Task {
+            await withTaskGroup(of: String?.self) { group in
+                for _ in 0..<count {
+                    group.addTask { await PullRequestLookup.currentBranch(in: directory) }
+                }
+                for await _ in group {}
+            }
+            finished.fulfill()
+        }
+        await fulfillment(of: [finished], timeout: 30)
+    }
+
     @MainActor
     func testStoreKeepsBadgeWhenGitHubIsUnavailableAndDropsItWhenSessionMoves() async throws {
         let pullRequest = SessionPullRequest(
