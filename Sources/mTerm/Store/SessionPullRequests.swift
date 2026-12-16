@@ -43,7 +43,7 @@ struct SessionLinearIssue: Equatable {
         guard let match = branch.firstMatch(of: #/(?i)(?:^|[^a-z0-9])boo-([0-9]+)(?![0-9])/#)
         else { return nil }
         identifier = "BOO-\(match.1)"
-        url = URL(string: "https://linear.app/bookclubz/issue/\(identifier)")!
+        url = URL(string: "https://linear.app/bookclubs/issue/\(identifier)/")!
     }
 }
 

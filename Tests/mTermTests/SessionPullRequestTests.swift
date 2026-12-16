@@ -60,7 +60,7 @@ final class SessionPullRequestTests: XCTestCase {
         XCTAssertNil(identifier("feature/boo-"))
         XCTAssertNil(identifier("develop"))
         XCTAssertEqual(SessionLinearIssue(branch: "feature/boo-1835")?.url.absoluteString,
-                       "https://linear.app/bookclubz/issue/BOO-1835")
+                       "https://linear.app/bookclubs/issue/BOO-1835/")
     }
 
     /// Restoring a workspace reads every session's branch at once. Those
