@@ -3,14 +3,14 @@
     <channel>
         <title>mTerm</title>
         <item>
-            <title>1.1.68</title>
-            <pubDate>Wed, 16 Dec 2026 12:53:37 +0700</pubDate>
-            <link>https://github.com/luanzt/mTerm/releases/tag/v1.1.68</link>
-            <sparkle:version>1.1.68</sparkle:version>
-            <sparkle:shortVersionString>1.1.68</sparkle:shortVersionString>
+            <title>1.1.69</title>
+            <pubDate>Wed, 16 Dec 2026 13:00:41 +0700</pubDate>
+            <link>https://github.com/luanzt/mTerm/releases/tag/v1.1.69</link>
+            <sparkle:version>1.1.69</sparkle:version>
+            <sparkle:shortVersionString>1.1.69</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/luanzt/mTerm/releases/download/v1.1.68/mTerm-1.1.68.dmg" length="6375024" type="application/octet-stream" sparkle:edSignature="H6vda9H1yKL86UCvWzMjrFY5UZ6R5jz97UKPr/61lcnvhoGeyR1mWFWly44bRytOd60OF6HyFe5dLCDJECh3AA=="/>
+            <enclosure url="https://github.com/luanzt/mTerm/releases/download/v1.1.69/mTerm-1.1.69.dmg" length="6374473" type="application/octet-stream" sparkle:edSignature="ZUvR9fgBtyA8yoo06onv8dMaj5ovcixoX/smy7PfmYQN+nKFtI8IimTdv6geWUXs3yzjtzdNK7hMqbzYxbn5Dw=="/>
         </item>
     </channel>
 </rss>
