@@ -800,7 +800,7 @@ private struct SessionReorderDropDelegate: DropDelegate {
 }
 
 /// A session's pull request as GitHub's PR glyph in the state color on a white
-/// disc; clicking opens it.
+/// tile; clicking opens it.
 private struct PullRequestBadge: View {
     let pullRequest: SessionPullRequest
 
@@ -825,60 +825,60 @@ private struct PullRequestBadge: View {
     var body: some View {
         SessionLinkBadge(
             url: pullRequest.url,
-            background: .white,
+            background: MTermTheme.pullRequestBadgeBackground,
+            border: MTermTheme.pullRequestBadgeBorder,
             help: "Pull request #\(pullRequest.number) (\(stateName)) — open on GitHub"
-        ) { diameter in
+        ) { side in
             GitPullRequestGlyph()
                 .stroke(color, style: StrokeStyle(
-                    lineWidth: diameter * 0.6 / 12, lineCap: .round, lineJoin: .round))
-                .frame(width: diameter * 0.6, height: diameter * 0.6)
+                    lineWidth: side * 0.6 / 9, lineCap: .round, lineJoin: .round))
+                .frame(width: side * 0.6, height: side * 0.6)
         }
     }
 }
 
-/// The Linear ticket a session's branch is named after, as the bare Linear
-/// mark at full badge size; clicking opens it.
+/// The Linear ticket a session's branch is named after, as the white Linear
+/// mark on a black tile; clicking opens it.
 private struct LinearIssueBadge: View {
     let issue: SessionLinearIssue
 
     var body: some View {
         SessionLinkBadge(
             url: issue.url,
-            background: nil,
+            background: MTermTheme.linearBadgeBackground,
+            border: MTermTheme.linearBadgeBorder,
             help: "\(issue.identifier) — open in Linear"
-        ) { diameter in
+        ) { side in
             LinearLogo()
-                .fill(MTermTheme.linearIssue)
-                .frame(width: diameter, height: diameter)
+                .fill(MTermTheme.linearBadgeGlyph)
+                .frame(width: side * 0.62, height: side * 0.62)
         }
     }
 }
 
-/// A round sidebar badge: the glyph sits on a solid `background` disc that
-/// softens on hover, or, without a background, the glyph itself brightens on
-/// hover. Clicking opens the link.
+/// A rounded-square sidebar badge: the glyph sits on a solid tile with a thin
+/// border, and the tile softens on hover. Clicking opens the link.
 private struct SessionLinkBadge<Glyph: View>: View {
     @EnvironmentObject private var settings: AppSettings
     let url: URL
-    let background: Color?
+    let background: Color
+    let border: Color
     let help: String
     @ViewBuilder let glyph: (CGFloat) -> Glyph
     @State private var isHovering = false
 
     var body: some View {
-        let diameter = CGFloat(settings.sidebarFontSize + 6)
+        let side = CGFloat(settings.sidebarFontSize + 6)
+        let tile = RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
         Button {
             NSWorkspace.shared.open(url)
         } label: {
-            glyph(diameter)
-                .opacity(background == nil && !isHovering ? 0.85 : 1)
-                .frame(width: diameter, height: diameter)
-                .background {
-                    if let background {
-                        Circle().fill(background.opacity(isHovering ? 0.85 : 1))
-                    }
-                }
-                .contentShape(Circle())
+            glyph(side)
+                .frame(width: side, height: side)
+                .background(tile.fill(background))
+                .overlay(tile.strokeBorder(border, lineWidth: 1))
+                .opacity(isHovering ? 0.85 : 1)
+                .contentShape(tile)
         }
         .buttonStyle(.borderless)
         .fixedSize()

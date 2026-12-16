@@ -181,12 +181,17 @@ enum MTermTheme {
     static let terminalIconUnderscore = Color(hex: 0xFFFFFF)
     static let agentAttention = Color(hex: 0xFACC15)  // sidebar bell: agent done / waiting
     // GitHub's light-mode pull request state colors, so a badge reads at a
-    // glance on its white disc.
+    // glance on its white tile.
     static let pullRequestOpen = Color(hex: 0x1A7F37)
     static let pullRequestDraft = Color(hex: 0x59636E)
     static let pullRequestMerged = Color(hex: 0x8250DF)
     static let pullRequestClosed = Color(hex: 0xCF222E)
-    static let linearIssue = Color(hex: 0xD4D7DD)  // sidebar Linear ticket badge
+    static let pullRequestBadgeBackground = Color(hex: 0xFFFFFF)
+    static let pullRequestBadgeBorder = Color(hex: 0xD0D7DE)
+    // Linear's app-icon look: white mark on a black tile.
+    static let linearBadgeBackground = Color(hex: 0x000000)
+    static let linearBadgeBorder = Color(hex: 0x000000)
+    static let linearBadgeGlyph = Color(hex: 0xFFFFFF)
 
     /// Opacity applied to an unfocused pane — deliberately gentle so terminal
     /// text stays readable.
