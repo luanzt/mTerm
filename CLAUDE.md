@@ -150,10 +150,10 @@ shells never move. `TerminalSessionHosting` (Store/TerminalSessionHosting.swift,
   cold seed and the resume command (`reportReattached` marks the restore
   acknowledged), and applies `DetachedMetadata`: foreground command (agent
   detection; unknown after a crash = the recorded agent), cwd, agent title and
-  Claude/Codex attention that arrived meanwhile. Exception: a restore that was
-  still *held* when mTerm quit (`SessionSnapshot.resumeHeld`, see below) and
-  whose helper shell is idle or unknown stays `.pending` with its descriptor;
-  the pane types it once shown or opened remotely, like any held restore.
+  Claude/Codex attention that arrived meanwhile. Exception: a v1.1.66
+  snapshot whose resume was still held, never typed, when mTerm quit
+  (`SessionSnapshot.resumeHeld`, see below) and whose helper shell is idle or
+  unknown stays `.pending` with its descriptor; the pane types it at once.
   A pane closed while its spawn or attach was in flight `releaseProcess`es the
   PTY it adopted before the helper session is killed.
 - Exit: an adopted process reports `processTerminated` with a nil exit code;
@@ -422,25 +422,23 @@ never a persisted arbitrary command or `-lc` — except a session reattached
 live from the session helper, which starts nothing and types nothing. A
 `TerminalRestoreCommandCoordinator` owns one typed restore intent for the
 lifetime of that terminal view. After OSC 633 reports the shell's first idle
-prompt in a visible pane, the bridge reports idle to `WorkspaceStore`, marks
-restoration launched, then sends Ctrl-U (clearing typed-ahead input) and
-exactly one safely shell-quoted command plus CR:
+prompt, in a visible or hidden pane alike, the bridge reports idle to
+`WorkspaceStore`, marks restoration launched, then sends Ctrl-U (clearing
+typed-ahead input) and exactly one safely shell-quoted command plus CR:
 `claude [flags] --resume <uuid>`, `codex resume [flags] <uuid>`,
 `codex resume [flags] -- <exact-name>`, or `omp [flags] --resume <session-file>`.
 The `--` delimiter prevents a name such as `--last` from becoming a CLI option.
 This ordering preserves the first pending locator while allowing a failed
-command that returns to idle to clear it and avoid a relaunch loop.
-A pane that is hidden at its first idle holds the command and types it when the
-pane becomes visible (`updateNSView`, after the layout pass) or a paired client
-sends `open` (an `open` that arrives before the first idle, or while another
-command runs, is remembered and types at the next idle), and only while its
-shell is idle; the restore phase stays `.pending` meanwhile and the pane
-reports `reportRestorationHeld`, so the locator survives another quit and the
-snapshot records `resumeHeld: true` (optional, schema version unchanged).
-With "Keep Terminals Running" that idle shell survives in the helper; on
-reattach the held flag tells "never typed" from "agent still running" (also
-after a crash, when the helper reports no shell state), so the pane keeps
-holding instead of discarding the resume.
+command that returns to idle to clear it and avoid a relaunch loop. Hidden
+panes are not deferred: their agent title and icon are runtime-only, so a pane
+that waited to be shown sat as a plain "Terminal N" shell until clicked.
+Compatibility: v1.1.66 held a hidden pane's command until it was shown and
+wrote `resumeHeld: true` while it was held. That field is decode-only
+(`WorkspaceStore.wasResumeUntypedAtQuit`, never written back). With "Keep
+Terminals Running" such an idle shell survives in the helper; on reattach the
+flag tells "never typed" from "agent still running" (also after a crash, when
+the helper reports no shell state), so the pane types the resume right away
+(or at the next idle if another command runs) instead of discarding it.
 Snapshot repair keeps one claim per locator (selected pane, then a visible
 pane, then sidebar order) and drops a resume whose directory vanished.
 

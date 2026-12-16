@@ -145,10 +145,11 @@ struct SessionSnapshot: Codable, Equatable {
     /// `ParkedPaneFrames` so a hidden session is parked (and its PTY sized)
     /// as it was last shown. Optional so older snapshots still decode.
     var lastVisiblePaneSize: PaneSize? = nil
-    /// True when the pane's resume command was still held (never typed: the
-    /// pane stayed hidden at its first idle prompt). A helper session that
-    /// kept that idle shell running then still resumes when shown. Optional
-    /// so older snapshots still decode.
+    /// Read-only compatibility with v1.1.66, which held a hidden pane's
+    /// resume until it was shown and wrote `true` while it was still held
+    /// (never typed). A helper session reattached at that idle shell then
+    /// types the resume at once. Never written now: the store leaves it nil,
+    /// and nil optionals are omitted when encoding.
     var resumeHeld: Bool? = nil
 
     var sessionRecord: SessionRecord {

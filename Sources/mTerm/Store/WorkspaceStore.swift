@@ -111,13 +111,12 @@ final class WorkspaceStore: ObservableObject {
         didSet { durableStateDidChange() }
     }
     private var agentRestorationPhases: [SessionRecord.ID: AgentRestorationPhase] = [:]
-    /// Restored panes whose resume command is held, never typed: hidden at
-    /// their shell's first idle prompt. Persisted (`SessionSnapshot.resumeHeld`)
-    /// while the phase stays `.pending`, so a helper reattach of that idle
-    /// shell still resumes instead of assuming the agent kept running.
-    private var heldRestorationIDs: Set<SessionRecord.ID> = [] {
-        didSet { durableStateDidChange() }
-    }
+    /// Restored panes whose v1.1.66 snapshot recorded the resume as held,
+    /// never typed (`SessionSnapshot.resumeHeld`). A helper reattach of such
+    /// a pane's idle shell types the resume instead of assuming the agent
+    /// kept running. Never written back: current runs type every resume at
+    /// the shell's first idle prompt.
+    private var untypedResumeIDs: Set<SessionRecord.ID> = []
     private let history: TerminalHistoryStore?
     /// Sessions that came from the workspace snapshot at launch; only these
     /// may be seeded with saved scrollback.
@@ -209,7 +208,7 @@ final class WorkspaceStore: ObservableObject {
                 uniqueKeysWithValues: agentResumeDescriptors.keys.map {
                     ($0, AgentRestorationPhase.pending)
                 })
-            heldRestorationIDs = Set(restoredSnapshot.sessions.compactMap { session in
+            untypedResumeIDs = Set(restoredSnapshot.sessions.compactMap { session in
                 session.resumeHeld == true && session.activeAgent != nil ? session.id : nil
             })
             restoredSessionIDs = Set(sessions.map(\.id))
@@ -425,7 +424,7 @@ final class WorkspaceStore: ObservableObject {
         agentResumeDescriptors.removeValue(forKey: session.id)
         agentLaunchContexts.removeValue(forKey: session.id)
         agentRestorationPhases.removeValue(forKey: session.id)
-        heldRestorationIDs.remove(session.id)
+        untypedResumeIDs.remove(session.id)
         restoredSessionIDs.remove(session.id)
         history?.delete(session.id)
         if findSessionID == session.id { findSessionID = nil }
@@ -563,7 +562,7 @@ final class WorkspaceStore: ObservableObject {
             }
             return
         }
-        // A held restore keeps the launch it will replay.
+        // A restore not yet typed keeps the launch it will replay.
         guard agentRestorationPhases[id] != .pending else { return }
         agentLaunchContexts[id] = AgentLaunchContext(
             command: command,
@@ -1143,22 +1142,14 @@ final class WorkspaceStore: ObservableObject {
         guard agentResumeDescriptors[id] != nil,
               agentRestorationPhases[id] == .pending else { return }
         agentRestorationPhases[id] = .launched
-        heldRestorationIDs.remove(id)
+        untypedResumeIDs.remove(id)
     }
 
-    /// The restored pane was hidden at its shell's first idle prompt and
-    /// holds its resume command until it is shown.
-    func reportRestorationHeld(_ id: SessionRecord.ID) {
-        guard agentResumeDescriptors[id] != nil,
-              agentRestorationPhases[id] == .pending,
-              !heldRestorationIDs.contains(id) else { return }
-        heldRestorationIDs.insert(id)
-    }
-
-    /// True while the pane's restore is held (see `reportRestorationHeld`),
-    /// including a hold carried over from the previous run.
-    func isRestorationHeld(_ id: SessionRecord.ID) -> Bool {
-        heldRestorationIDs.contains(id)
+    /// True while a resume the v1.1.66 snapshot recorded as never typed is
+    /// still `.pending`; the pane types it when it reattaches the helper's
+    /// idle (or unknown-state) shell.
+    func wasResumeUntypedAtQuit(_ id: SessionRecord.ID) -> Bool {
+        untypedResumeIDs.contains(id)
             && agentResumeDescriptors[id] != nil
             && agentRestorationPhases[id] == .pending
     }
@@ -1166,20 +1157,21 @@ final class WorkspaceStore: ObservableObject {
     /// The session was taken over live from the session helper: its agent
     /// (if any) never stopped, so nothing is typed and the descriptor stays
     /// valid while `foregroundCommand` is that agent. The recorded launch
-    /// flags are kept for a later cold restore. A held restore whose shell
-    /// is not running the agent (idle, or unknown after a crash) stays
-    /// `.pending` with its descriptor: the pane types it once shown.
+    /// flags are kept for a later cold restore. A resume never typed before
+    /// the quit (`wasResumeUntypedAtQuit`) whose shell is not running the
+    /// agent (idle, or unknown after a crash) stays `.pending` with its
+    /// descriptor: the pane types it now.
     func reportReattached(_ id: SessionRecord.ID, foregroundCommand: String?) {
         guard session(for: id) != nil else { return }
         let launch = agentLaunchContexts[id]
         if agentResumeDescriptors[id] != nil {
             let agentRuns = foregroundCommand.map(TerminalHostView.agentCommands.contains) ?? false
-            if isRestorationHeld(id), !agentRuns {
+            if wasResumeUntypedAtQuit(id), !agentRuns {
                 setForeground(id, command: foregroundCommand)
                 return
             }
             agentRestorationPhases[id] = .acknowledged
-            heldRestorationIDs.remove(id)
+            untypedResumeIDs.remove(id)
         }
         setForeground(id, command: foregroundCommand)
         if let launch, agentResumeDescriptors[id] != nil, launch.command == foregroundCommand {
@@ -1302,8 +1294,7 @@ final class WorkspaceStore: ObservableObject {
                     agentLaunch: agentResumeDescriptors[session.id] == nil
                         ? nil
                         : agentLaunchContexts[session.id],
-                    lastVisiblePaneSize: parkedPaneFrames.lastVisibleSize(of: session.id).map(PaneSize.init),
-                    resumeHeld: isRestorationHeld(session.id) ? true : nil)
+                    lastVisiblePaneSize: parkedPaneFrames.lastVisibleSize(of: session.id).map(PaneSize.init))
             },
             grid: PaneGridSnapshot(grid),
             savedGrid: savedGrid.map(PaneGridSnapshot.init),

@@ -27,9 +27,10 @@ struct TerminalHostView: NSViewRepresentable {
     let restorationIntent: AgentResumeDescriptor?
     /// Launch flags, directory and Claude settings replayed with the intent.
     var restorationLaunch: AgentLaunchContext? = nil
-    /// The restore was held (never typed) when mTerm last quit, so a helper
-    /// session reattached at an idle prompt still types it once shown.
-    var restorationHeld: Bool = false
+    /// The v1.1.66 snapshot recorded this pane's resume as held, never typed
+    /// (`SessionSnapshot.resumeHeld`): a helper session reattached at an
+    /// idle (or unknown) shell types it at once.
+    var resumeUntypedAtQuit: Bool = false
     /// Writes this pane's cold-restore checkpoints and supplies its seed.
     var checkpoints: TerminalCheckpointScheduler? = nil
     /// Reports the pane's foreground command (via shell integration): the command
@@ -58,9 +59,6 @@ struct TerminalHostView: NSViewRepresentable {
     /// Transitions the store's pending restore state immediately before the
     /// one-shot command is sent to the shell.
     var onRestorationLaunched: () -> Void = {}
-    /// Reports that a hidden pane holds its resume command at the shell's
-    /// first idle prompt.
-    var onRestorationHeld: () -> Void = {}
     /// Reports the authoritative UUID emitted by Claude's SessionStart hook.
     var onClaudeSessionIdentity: (UUID) -> Void = { _ in }
     /// Reports the session file OMP is writing whenever its run state changes.
@@ -90,7 +88,7 @@ struct TerminalHostView: NSViewRepresentable {
         Coordinator(
             restorationIntent: restorationIntent,
             restorationLaunch: restorationLaunch,
-            restorationHeld: restorationHeld,
+            resumeUntypedAtQuit: resumeUntypedAtQuit,
             isVisible: isVisible)
     }
 
@@ -130,11 +128,6 @@ struct TerminalHostView: NSViewRepresentable {
                 MainActor.assumeIsolated { checkpoints?.noteOutput(id) }
             }
         }
-        terminal.onRemoteOpen = { [weak coordinator = context.coordinator] in
-            guard let coordinator else { return }
-            coordinator.sendRestoreInput(
-                coordinator.restoreCommandCoordinator.remoteClientDidOpen())
-        }
         context.coordinator.appliedFontName = fontName
         context.coordinator.appliedFontSize = fontSize
         context.coordinator.appliedThemeID = themeID
@@ -145,7 +138,6 @@ struct TerminalHostView: NSViewRepresentable {
         context.coordinator.onAgentInputSubmitted = onAgentInputSubmitted
         context.coordinator.onAgentWorkInterrupted = onAgentWorkInterrupted
         context.coordinator.onRestorationLaunched = onRestorationLaunched
-        context.coordinator.onRestorationHeld = onRestorationHeld
         context.coordinator.onClaudeSessionIdentity = onClaudeSessionIdentity
         context.coordinator.onOMPSessionFile = onOMPSessionFile
         context.coordinator.onClaudeSettings = onClaudeSettings
@@ -374,7 +366,6 @@ struct TerminalHostView: NSViewRepresentable {
         context.coordinator.onAgentInputSubmitted = onAgentInputSubmitted
         context.coordinator.onAgentWorkInterrupted = onAgentWorkInterrupted
         context.coordinator.onRestorationLaunched = onRestorationLaunched
-        context.coordinator.onRestorationHeld = onRestorationHeld
         context.coordinator.onClaudeSessionIdentity = onClaudeSessionIdentity
         context.coordinator.onOMPSessionFile = onOMPSessionFile
         context.coordinator.onClaudeSettings = onClaudeSettings
@@ -494,7 +485,6 @@ struct TerminalHostView: NSViewRepresentable {
         var onAgentInputSubmitted: () -> Void = {}
         var onAgentWorkInterrupted: () -> Void = {}
         var onRestorationLaunched: () -> Void = {}
-        var onRestorationHeld: () -> Void = {}
         var onClaudeSessionIdentity: (UUID) -> Void = { _ in }
         var onOMPSessionFile: (String) -> Void = { _ in }
         var onClaudeSettings: (ClaudeIntegration.SettingsReport) -> Void = { _ in }
@@ -515,20 +505,20 @@ struct TerminalHostView: NSViewRepresentable {
         /// semantic update so spinner-frame-only title changes never redraw SwiftUI.
         var lastOMPTerminalTitleUpdate: OMPIntegration.TerminalTitleUpdate?
 
-        /// The previous run quit while this pane's restore was held.
-        let restorationHeld: Bool
+        /// The previous run quit before this pane's resume was typed
+        /// (`SessionSnapshot.resumeHeld`, written only by v1.1.66).
+        let resumeUntypedAtQuit: Bool
 
         init(
             restorationIntent: AgentResumeDescriptor?,
             restorationLaunch: AgentLaunchContext? = nil,
-            restorationHeld: Bool = false,
+            resumeUntypedAtQuit: Bool = false,
             isVisible: Bool = true
         ) {
             restoreCommandCoordinator = TerminalRestoreCommandCoordinator(
                 intent: restorationIntent,
-                launch: restorationLaunch,
-                isVisible: isVisible)
-            self.restorationHeld = restorationHeld
+                launch: restorationLaunch)
+            self.resumeUntypedAtQuit = resumeUntypedAtQuit
             self.isVisible = isVisible
             super.init()
         }
@@ -579,7 +569,6 @@ struct TerminalHostView: NSViewRepresentable {
                     // on resize; alt-screen TUIs are unaffected because their
                     // buffer has no scrollback (reflow stays disabled there).
                     terminal?.getTerminal().reflowOnResize = true
-                    restoreCommandCoordinator.shellDidStartCommand()
                     report(command, isAgent ? commandLine : nil)
                 }
             case .idle(let workingDirectory):
@@ -598,9 +587,6 @@ struct TerminalHostView: NSViewRepresentable {
                     }
                     report(nil, nil)
                     sendRestoreInput(restoreCommandCoordinator.shellDidBecomeIdle())
-                    if restoreCommandCoordinator.isHoldingCommand {
-                        onRestorationHeld()
-                    }
                 }
             }
         }
@@ -612,28 +598,18 @@ struct TerminalHostView: NSViewRepresentable {
             terminal.send(input)
         }
 
-        /// A pane shown for the first time types the resume command it held
-        /// while hidden. Wait for the layout pass so the agent starts at the
-        /// pane's visible size instead of being resized right after launch.
+        /// A reattached PTY kept its helper-side grid while hidden. Release
+        /// the pin after the layout pass gave the pane its visible frame, so
+        /// the PTY is resized once, to that frame.
         func paneVisibilityDidChange(_ visible: Bool) {
             guard visible != isVisible else { return }
             isVisible = visible
-            if visible {
-                // A reattached PTY kept its helper-side grid while hidden.
-                // Release the pin after the layout pass gave the pane its
-                // visible frame, so the PTY is resized once, to that frame.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                    guard let self, self.isVisible,
-                          let view = self.terminal as? FileDroppableTerminalView,
-                          view.reattachedGrid != nil else { return }
-                    MainActor.assumeIsolated { self.hosting?.paneBecameVisible(view) }
-                }
-            }
-            guard let input = restoreCommandCoordinator.paneVisibilityDidChange(isVisible: visible) else {
-                return
-            }
+            guard visible else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                self?.sendRestoreInput(input)
+                guard let self, self.isVisible,
+                      let view = self.terminal as? FileDroppableTerminalView,
+                      view.reattachedGrid != nil else { return }
+                MainActor.assumeIsolated { self.hosting?.paneBecameVisible(view) }
             }
         }
 
@@ -714,23 +690,23 @@ struct TerminalHostView: NSViewRepresentable {
         /// Applies what the helper recorded while no app held the session:
         /// the foreground command (agent detection, restore state), the
         /// directory, the agent title and attention that arrived meanwhile.
-        /// Nothing is typed when the agent never stopped. A restore that was
-        /// still held when mTerm quit (the shell sat at its first idle prompt
-        /// in a hidden pane) is typed once the pane is shown or opened
-        /// remotely, unless the helper reports the agent running.
+        /// Nothing is typed when the agent never stopped. A resume a v1.1.66
+        /// run quit without typing (its pane was hidden) is typed now, unless
+        /// the helper reports the agent running.
         @MainActor
         func didReattach(_ metadata: DetachedMetadata, assumedForeground: String?) {
             let command: String?
             switch metadata.shellState {
             case .running(let running): command = running
             case .idle: command = nil
-            // Unknown (the app crashed while attached): a held restore was
-            // never typed, otherwise assume the recorded agent still runs.
-            case nil: command = restorationHeld ? nil : assumedForeground
+            // Unknown (the app crashed while attached): an untyped resume
+            // never started its agent, otherwise assume the recorded agent
+            // still runs.
+            case nil: command = resumeUntypedAtQuit ? nil : assumedForeground
             }
             let isAgent = command.map(TerminalHostView.agentCommands.contains) ?? false
-            let resumesHeldRestore = restorationHeld && !isAgent
-            if !resumesHeldRestore {
+            let typesUntypedResume = resumeUntypedAtQuit && !isAgent
+            if !typesUntypedResume {
                 restoreCommandCoordinator.discard()
             }
             foregroundCommand = command
@@ -738,10 +714,10 @@ struct TerminalHostView: NSViewRepresentable {
             terminal?.getTerminal().reflowOnResize = command != nil
             checkpoints?.paneDidReattach(sessionID, agentRunning: isAgent)
             onReattached(command)
-            if resumesHeldRestore,
-               let input = restoreCommandCoordinator.reattachedWhileHeld(isShellIdle: command == nil) {
-                // After the reattach's resize, as when a held pane is shown.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            if typesUntypedResume,
+               let input = restoreCommandCoordinator.reattachedUntyped(isShellIdle: command == nil) {
+                // Next turn: after the caller's reattach resize of a visible pane.
+                DispatchQueue.main.async { [weak self] in
                     self?.sendRestoreInput(input)
                 }
             }
@@ -1072,8 +1048,6 @@ final class FileDroppableTerminalView: LocalProcessTerminalView {
     /// Marks the pane dirty for cold-restore checkpoints. Independent of
     /// `onOutput`, which has a single owner.
     var onOutputActivity: () -> Void = {}
-    /// A paired remote client explicitly opened this session.
-    var onRemoteOpen: () -> Void = {}
     /// Called before local keyboard/mouse input reaches a remote-pinned grid.
     var onLocalInteraction: () -> Void = {}
     /// Called whenever the emulator's columns or rows change, from any cause

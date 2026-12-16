@@ -1407,7 +1407,7 @@ private struct TerminalPane: View {
                                      for: session.id),
                                  restorationLaunch: workspace.restorationLaunch(
                                      for: session.id),
-                                 restorationHeld: workspace.isRestorationHeld(session.id),
+                                 resumeUntypedAtQuit: workspace.wasResumeUntypedAtQuit(session.id),
                                  checkpoints: checkpoints,
                                  onForeground: {
                                      workspace.setForeground(session.id, command: $0, commandLine: $1)
@@ -1438,9 +1438,6 @@ private struct TerminalPane: View {
                                  },
                                  onRestorationLaunched: {
                                      workspace.reportRestorationLaunched(session.id)
-                                 },
-                                 onRestorationHeld: {
-                                     workspace.reportRestorationHeld(session.id)
                                  },
                                  onClaudeSessionIdentity: {
                                      workspace.reportClaudeSessionIdentity(

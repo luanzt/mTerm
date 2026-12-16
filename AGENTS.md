@@ -36,10 +36,11 @@ pane-layout, updater, or release behavior.
   PTY grid before adopting the descriptor and keep the pin until the pane is
   shown (`FileDroppableTerminalView.reattachedGrid`); a pane already visible
   is unpinned once, after `didReattach` applied its foreground state.
-- A restored agent resume held in a hidden pane stays held (persisted as
-  `SessionSnapshot.resumeHeld`) across quits and helper reattach until the
-  pane is shown or opened remotely; never discard it while the helper reports
-  the shell idle or unknown.
+- Every restored agent pane, visible or hidden, types its resume at the
+  shell's first idle prompt; never defer it to when the pane is shown. Keep
+  decoding the v1.1.66 `SessionSnapshot.resumeHeld` (never write it): a
+  helper session reattached with that flag and an idle or unknown shell
+  types its resume at once instead of discarding it.
 - All live screen snapshots come from `TerminalScreenSerializer`
   (MTermSessionHost); the iPad `screen` frame uses `.remoteMirror`, whose
   bytes must not change.

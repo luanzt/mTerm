@@ -343,88 +343,38 @@ enum ShellWords {
 }
 
 /// Owns one restored pane's typed resume command for the terminal view's
-/// lifetime. The command is typed at the shell's first idle prompt when the
-/// pane is visible. A pane that is hidden then holds it, so many restored
-/// agents do not boot at once at the parked size, and types it once the pane
-/// becomes visible or a remote client opens it (even an open that arrived
-/// before the first idle), only while the shell is idle. The store keeps the
-/// restore phase `.pending` while the command is held and persists that it
-/// is held, so the descriptor survives another quit, and a helper reattach of
-/// the idle shell keeps holding it.
+/// lifetime. The command is typed once, at the shell's first idle prompt,
+/// whether the pane is visible or hidden.
 final class TerminalRestoreCommandCoordinator {
     private let command: String?
-    private var isVisible: Bool
-    private var isShellIdle = false
-    private var didSeeFirstIdle = false
     private var didConsume = false
-    /// A paired remote client opened the session; it counts as shown.
-    private var remoteOpened = false
 
-    init(
-        intent: AgentResumeDescriptor?,
-        launch: AgentLaunchContext? = nil,
-        isVisible: Bool = true
-    ) {
+    init(intent: AgentResumeDescriptor?, launch: AgentLaunchContext? = nil) {
         command = intent.flatMap { TerminalSessionRestoration.command(for: $0, launch: launch) }
-        self.isVisible = isVisible
-    }
-
-    /// True while a command waits for the pane to be shown.
-    var isHoldingCommand: Bool {
-        didSeeFirstIdle && !didConsume && command != nil
     }
 
     /// OSC 633 `idle`. Returns the bytes to type now, if any.
     func shellDidBecomeIdle() -> [UInt8]? {
-        isShellIdle = true
-        markFirstIdleSeen()
-        return isShown ? take() : nil
-    }
-
-    /// OSC 633 `run`: the shell is busy; a held command must wait.
-    func shellDidStartCommand() {
-        isShellIdle = false
-    }
-
-    func paneVisibilityDidChange(isVisible: Bool) -> [UInt8]? {
-        self.isVisible = isVisible
-        return isVisible ? take() : nil
-    }
-
-    /// A paired remote client explicitly opened the session. Remembered, so
-    /// an open before the shell's first idle types the command at that idle.
-    func remoteClientDidOpen() -> [UInt8]? {
-        remoteOpened = true
-        return take()
+        take()
     }
 
     /// The pane took over a session that never stopped (helper reattach):
     /// the agent is still running, so nothing is ever typed.
     func discard() {
-        didSeeFirstIdle = true
         didConsume = true
     }
 
-    /// The pane took over a helper session whose restore was still held: its
-    /// shell already printed the first idle prompt (and is idle, or ran
-    /// another command since), so the command is typed like a held one.
-    func reattachedWhileHeld(isShellIdle: Bool) -> [UInt8]? {
-        self.isShellIdle = isShellIdle
-        markFirstIdleSeen()
-        return isShown ? take() : nil
-    }
-
-    private var isShown: Bool { isVisible || remoteOpened }
-
-    private func markFirstIdleSeen() {
-        guard !didSeeFirstIdle else { return }
-        didSeeFirstIdle = true
-        if command == nil { didConsume = true }
+    /// The pane took over a helper session whose resume was never typed
+    /// (`SessionSnapshot.resumeHeld` from v1.1.66): typed now when the shell
+    /// is idle, otherwise at its next idle prompt.
+    func reattachedUntyped(isShellIdle: Bool) -> [UInt8]? {
+        isShellIdle ? take() : nil
     }
 
     private func take() -> [UInt8]? {
-        guard didSeeFirstIdle, isShellIdle, !didConsume, let command else { return nil }
+        guard !didConsume else { return nil }
         didConsume = true
+        guard let command else { return nil }
         // Ctrl-U first clears anything typed ahead at the prompt.
         return [0x15] + Array(command.utf8) + [0x0D]
     }

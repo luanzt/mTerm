@@ -437,23 +437,23 @@ final class TerminalSessionHostingTests: XCTestCase {
         XCTAssertFalse(remaining.contains(id), "the closed pane's helper session is killed")
     }
 
-    // MARK: Held restore across a reattach
+    // MARK: Restore typing
 
-    /// A restored workspace whose hidden pane `id` held its Claude resume
-    /// when the previous run quit.
-    private func makeStore(heldRestoreOf id: UUID, claudeID: UUID) -> WorkspaceStore {
+    /// A restored workspace whose hidden pane `id` holds a Claude resume;
+    /// `resumeHeld` marks a v1.1.66 snapshot that quit before typing it.
+    private func makeStore(hiddenRestoreOf id: UUID, claudeID: UUID, resumeHeld: Bool) -> WorkspaceStore {
         let shown = UUID()
         func session(_ sessionID: UUID, agent: AgentResumeDescriptor?) -> SessionSnapshot {
             SessionSnapshot(id: sessionID, stableTitle: "T", workingDirectory: work.path, workspaceID: nil,
                             createdAt: Date(timeIntervalSince1970: 1), wasManuallyRenamed: false,
                             activeAgent: agent)
         }
-        var held = session(id, agent: .claude(sessionID: claudeID))
-        held.resumeHeld = true
+        var hidden = session(id, agent: .claude(sessionID: claudeID))
+        hidden.resumeHeld = resumeHeld ? true : nil
         let snapshotStore = WorkspaceSnapshotStore(fileURL: base.appendingPathComponent("workspace-v1.json"))
         snapshotStore.flush(WorkspaceSnapshot(
             schemaVersion: WorkspaceSnapshot.currentSchemaVersion,
-            sessions: [session(shown, agent: nil), held],
+            sessions: [session(shown, agent: nil), hidden],
             grid: PaneGridSnapshot(columns: [.init(panes: [shown], widthFraction: 1, rowFraction: 0.5)]),
             savedGrid: nil,
             selectedSessionID: shown,
@@ -463,10 +463,43 @@ final class TerminalSessionHostingTests: XCTestCase {
                               snapshotStore: snapshotStore)
     }
 
-    /// Review P1: the idle shell of a hidden pane that held its resume
-    /// survived the quit in the helper; after the reattach the pane keeps
-    /// holding and types the resume once shown.
-    private func assertHeldRestoreResumesAfterReattach(
+    /// A hidden restored pane types its resume at the shell's first idle
+    /// prompt, like a visible one, so its agent title and icon come back at
+    /// launch instead of when the pane is first shown.
+    func testHiddenRestoredPaneTypesItsResumeAtFirstIdle() async throws {
+        let id = UUID()
+        let claudeID = UUID()
+        let store = makeStore(hiddenRestoreOf: id, claudeID: claudeID, resumeHeld: false)
+        XCTAssertFalse(store.grid.paneIDs.contains(id), "the pane is hidden")
+        let coordinator = TerminalHostView.Coordinator(
+            restorationIntent: store.restorationIntent(for: id),
+            restorationLaunch: store.restorationLaunch(for: id),
+            isVisible: false)
+        let view = makeView()
+        coordinator.sessionID = id
+        coordinator.terminal = view
+        coordinator.onRestorationLaunched = { store.reportRestorationLaunched(id) }
+        coordinator.installShellIntegrationHandler(on: view) { command, commandLine in
+            store.setForeground(id, command: command, commandLine: commandLine)
+        }
+        // A stand-in shell: one idle prompt marker, then echo the typed line.
+        view.startProcess(
+            executable: "/bin/sh",
+            args: ["-c", "printf '\\033]633;idle\\007$ '; read line; echo \"got:$line\"; sleep 5"],
+            environment: environment,
+            currentDirectory: work.path)
+
+        let expected = "got:claude --resume '\(claudeID.uuidString.lowercased())'"
+        let typed = await waitUntil { self.text(of: view).contains(expected) }
+        XCTAssertTrue(typed, text(of: view))
+        XCTAssertEqual(store.restorationIntent(for: id), .claude(sessionID: claudeID))
+        view.terminate()
+    }
+
+    /// Review P1 (v1.1.66 compatibility): the idle shell of a hidden pane
+    /// whose resume v1.1.66 held survived the quit in the helper; the
+    /// reattach types the resume at once, hidden or not.
+    private func assertUntypedResumeIsTypedAtReattach(
         detachedState: ShellCommandState?,
         file: StaticString = #filePath,
         line: UInt = #line
@@ -480,14 +513,14 @@ final class TerminalSessionHostingTests: XCTestCase {
         close(spawned.masterFD)
         try await setup.detach(sessionID: id, snapshot: Array("$ ".utf8), shellState: detachedState)
 
-        let store = makeStore(heldRestoreOf: id, claudeID: claudeID)
-        XCTAssertTrue(store.isRestorationHeld(id), file: file, line: line)
+        let store = makeStore(hiddenRestoreOf: id, claudeID: claudeID, resumeHeld: true)
+        XCTAssertTrue(store.wasResumeUntypedAtQuit(id), file: file, line: line)
         let hosting = makeHosting()
         hosting.start(knownSessionIDs: [id], pruneUnknown: false)
         let coordinator = TerminalHostView.Coordinator(
             restorationIntent: store.restorationIntent(for: id),
             restorationLaunch: store.restorationLaunch(for: id),
-            restorationHeld: store.isRestorationHeld(id),
+            resumeUntypedAtQuit: store.wasResumeUntypedAtQuit(id),
             isVisible: false)
         let view = makeView()
         coordinator.sessionID = id
@@ -508,29 +541,24 @@ final class TerminalSessionHostingTests: XCTestCase {
         let attached = await waitUntil { hosting.isHosted(id) }
         XCTAssertTrue(attached, file: file, line: line)
         XCTAssertFalse(startedInProcess, file: file, line: line)
-        XCTAssertNil(coordinator.foregroundCommand, "the held shell sits at its prompt", file: file, line: line)
-        XCTAssertEqual(store.restorationIntent(for: id), .claude(sessionID: claudeID), file: file, line: line)
-        XCTAssertTrue(store.isRestorationHeld(id), file: file, line: line)
-        try? await Task.sleep(nanoseconds: 300_000_000)
-        XCTAssertFalse(text(of: view).contains("--resume"), "a hidden pane keeps holding", file: file, line: line)
-
-        coordinator.paneVisibilityDidChange(true)
+        XCTAssertNil(coordinator.foregroundCommand, "the shell sits at its prompt", file: file, line: line)
         let expected = "claude --resume '\(claudeID.uuidString.lowercased())'"
         let typed = await waitUntil { self.text(of: view).contains(expected) }
         XCTAssertTrue(typed, text(of: view), file: file, line: line)
-        XCTAssertFalse(store.isRestorationHeld(id), "typed: the store moved on", file: file, line: line)
+        XCTAssertEqual(store.restorationIntent(for: id), .claude(sessionID: claudeID), file: file, line: line)
+        XCTAssertFalse(store.wasResumeUntypedAtQuit(id), "typed: the store moved on", file: file, line: line)
         hosting.terminate(id)
         view.terminate()
     }
 
-    func testHeldRestoreResumesAfterAKeepRunningQuitReattachesItsIdleShell() async throws {
-        try await assertHeldRestoreResumesAfterReattach(detachedState: .idle)
+    func testUntypedResumeIsTypedWhenAKeepRunningQuitReattachesItsIdleShell() async throws {
+        try await assertUntypedResumeIsTypedAtReattach(detachedState: .idle)
     }
 
-    /// After an app crash the helper knows no shell state; the held flag
+    /// After an app crash the helper knows no shell state; the v1.1.66 flag
     /// says the agent never started.
-    func testHeldRestoreResumesAfterACrashLeftItsShellInTheHelper() async throws {
-        try await assertHeldRestoreResumesAfterReattach(detachedState: nil)
+    func testUntypedResumeIsTypedWhenACrashLeftItsShellInTheHelper() async throws {
+        try await assertUntypedResumeIsTypedAtReattach(detachedState: nil)
     }
 
     func testUnavailableHelperFallsBackToInProcessWithOneNotice() async {
@@ -591,7 +619,6 @@ final class TerminalReattachStateTests: XCTestCase {
         XCTAssertEqual(reported, ["claude"], "unknown state after a crash assumes the recorded agent")
         XCTAssertEqual(coordinator.foregroundCommand, "claude")
         XCTAssertNil(coordinator.restoreCommandCoordinator.shellDidBecomeIdle())
-        XCTAssertNil(coordinator.restoreCommandCoordinator.paneVisibilityDidChange(isVisible: true))
     }
 
     func testMetadataFromTheDetachedPeriodReachesThePane() {

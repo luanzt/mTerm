@@ -223,48 +223,54 @@ final class AgentResumeHardeningTests: XCTestCase {
             "claude --allow-dangerously-skip-permissions --permission-mode 'plan' \(resume)")
     }
 
-    // MARK: Held restore across a helper reattach
+    // MARK: Untyped resume from a v1.1.66 snapshot
 
-    /// Review P1: a hidden pane holding its resume at an idle prompt, kept
-    /// running in the helper by a keep-running quit, still resumes after the
-    /// next launch reattaches that idle shell, and keeps holding it across
-    /// yet another quit.
-    func testHeldRestoreSurvivesAKeepRunningQuitAndTheReattachOfItsIdleShell() throws {
+    /// v1.1.66 held a hidden pane's resume and wrote `resumeHeld: true`.
+    /// When the next launch reattaches that idle shell from the helper, the
+    /// restore stays pending (the pane types it now), and once typed no new
+    /// snapshot carries the flag again.
+    func testUntypedResumeFromAV1166SnapshotSurvivesTheReattachOfItsIdleShell() throws {
         let id = UUID()
         let shown = UUID()
         let claude = AgentResumeDescriptor.claude(sessionID: UUID())
+        var held = session(id, agent: claude)
+        held.resumeHeld = true
         let (store, snapshotStore) = makeStore(
-            sessions: [session(shown, agent: nil), session(id, agent: claude)],
+            sessions: [session(shown, agent: nil), held],
             visible: [shown], selected: shown)
-        XCTAssertFalse(store.isRestorationHeld(id), "nothing is held before the first idle")
+        XCTAssertTrue(store.wasResumeUntypedAtQuit(id))
 
-        // First idle of the hidden pane: the command is held.
-        store.setForeground(id, command: nil)
-        store.reportRestorationHeld(id)
-        XCTAssertTrue(store.isRestorationHeld(id))
-        store.prepareForTermination(.keepRunning)
-        XCTAssertEqual(snapshotStore.load()?.sessions.first { $0.id == id }?.resumeHeld, true)
+        store.reportReattached(id, foregroundCommand: nil)
+        XCTAssertEqual(store.restorationIntent(for: id), claude)
+        XCTAssertTrue(store.wasResumeUntypedAtQuit(id), "the pane types it after the reattach")
 
-        // Next launch: the helper reports the shell idle.
-        let relaunched = reload(snapshotStore)
-        XCTAssertTrue(relaunched.isRestorationHeld(id))
-        relaunched.reportReattached(id, foregroundCommand: nil)
-        XCTAssertEqual(relaunched.restorationIntent(for: id), claude)
-        XCTAssertTrue(relaunched.isRestorationHeld(id), "still to be typed once shown")
-        relaunched.prepareForTermination(.keepRunning)
-        XCTAssertEqual(reload(snapshotStore).restorationIntent(for: id), claude)
-
-        // Shown: typed, then the agent runs and the hold is over.
-        relaunched.reportRestorationLaunched(id)
-        relaunched.setForeground(id, command: "claude", commandLine: "claude --resume x")
-        XCTAssertFalse(relaunched.isRestorationHeld(id))
-        XCTAssertEqual(relaunched.restorationIntent(for: id), claude)
-        relaunched.flushSnapshot()
+        store.reportRestorationLaunched(id)
+        store.setForeground(id, command: "claude", commandLine: "claude --resume x")
+        XCTAssertFalse(store.wasResumeUntypedAtQuit(id))
+        XCTAssertEqual(store.restorationIntent(for: id), claude)
+        store.flushSnapshot()
         XCTAssertNil(snapshotStore.load()?.sessions.first { $0.id == id }?.resumeHeld)
     }
 
-    /// A restore that was typed before the quit is not held: an idle shell on
-    /// reattach means the agent ended while detached.
+    /// A hidden pane at its first idle prompt is no longer held: nothing
+    /// records it as untyped for the next launch.
+    func testHiddenRestoredPaneIsNotRecordedAsUntypedAcrossAQuit() throws {
+        let id = UUID()
+        let shown = UUID()
+        let (store, snapshotStore) = makeStore(
+            sessions: [session(shown, agent: nil), session(id, agent: .claude(sessionID: UUID()))],
+            visible: [shown], selected: shown)
+        XCTAssertFalse(store.wasResumeUntypedAtQuit(id))
+
+        store.setForeground(id, command: nil)
+        store.prepareForTermination(.keepRunning)
+
+        XCTAssertNil(snapshotStore.load()?.sessions.first { $0.id == id }?.resumeHeld)
+        XCTAssertFalse(reload(snapshotStore).wasResumeUntypedAtQuit(id))
+    }
+
+    /// A restore without the v1.1.66 `resumeHeld` flag was typed before the
+    /// quit: an idle shell on reattach means the agent ended while detached.
     func testReattachedIdleShellOfATypedRestoreDropsItsLocator() throws {
         let id = UUID()
         let (store, snapshotStore) = makeStore(
@@ -278,19 +284,19 @@ final class AgentResumeHardeningTests: XCTestCase {
         XCTAssertNil(relaunched.restorationIntent(for: id))
     }
 
-    /// A held restore whose helper session runs the agent after all is
+    /// An untyped resume whose helper session runs the agent after all is
     /// acknowledged like any reattached agent.
-    func testHeldRestoreReattachedWithItsAgentRunningIsAcknowledged() throws {
+    func testUntypedResumeReattachedWithItsAgentRunningIsAcknowledged() throws {
         let id = UUID()
         let claude = AgentResumeDescriptor.claude(sessionID: UUID())
         var held = session(id, agent: claude)
         held.resumeHeld = true
         let (store, _) = makeStore(sessions: [held], visible: [id], selected: id)
-        XCTAssertTrue(store.isRestorationHeld(id))
+        XCTAssertTrue(store.wasResumeUntypedAtQuit(id))
 
         store.reportReattached(id, foregroundCommand: "claude")
 
-        XCTAssertFalse(store.isRestorationHeld(id))
+        XCTAssertFalse(store.wasResumeUntypedAtQuit(id))
         XCTAssertEqual(store.restorationIntent(for: id), claude)
     }
 
