@@ -180,8 +180,8 @@ enum MTermTheme {
     static let terminalIconChevron = Color(hex: 0x32D74B)
     static let terminalIconUnderscore = Color(hex: 0xFFFFFF)
     static let agentAttention = Color(hex: 0xFACC15)  // sidebar bell: agent done / waiting
-    // GitHub's light-mode pull request state colors: the PR badge is the
-    // Octocat in one of them on a white disc.
+    // GitHub's light-mode pull request state colors: the PR badge is a pull
+    // request glyph in one of them on a white disc.
     static let pullRequestOpen = Color(hex: 0x1A7F37)
     static let pullRequestDraft = Color(hex: 0x59636E)
     static let pullRequestMerged = Color(hex: 0x8250DF)

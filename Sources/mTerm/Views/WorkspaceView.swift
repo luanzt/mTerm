@@ -799,8 +799,8 @@ private struct SessionReorderDropDelegate: DropDelegate {
     }
 }
 
-/// A session's pull request as the Octocat in the PR's state color on a white
-/// disc; clicking opens it.
+/// A session's pull request as the git-pull-request-arrow glyph in the PR's
+/// state color on a small white disc; clicking opens it.
 private struct PullRequestBadge: View {
     let pullRequest: SessionPullRequest
 
@@ -828,10 +828,16 @@ private struct PullRequestBadge: View {
             tile: nil,
             help: "Pull request #\(pullRequest.number) (\(stateName)) — open on GitHub"
         ) { side in
-            GitHubOctocat()
-                .fill(color)
-                .frame(width: side, height: side)
+            // The disc matches the white Linear mark inside its black tile,
+            // the part of that badge that actually reads on the dark sidebar.
+            let disc = side * 0.62
+            GitPullRequestArrowGlyph()
+                .stroke(color, style: StrokeStyle(
+                    lineWidth: disc * 0.62 * 3 / 24, lineCap: .round, lineJoin: .round))
+                .frame(width: disc * 0.62, height: disc * 0.62)
+                .frame(width: disc, height: disc)
                 .background(Circle().fill(MTermTheme.pullRequestBadgeBackground))
+                .frame(width: side, height: side)
         }
     }
 }
@@ -1041,27 +1047,26 @@ struct OpenAILogo: Shape {
     }
 }
 
-/// GitHub's mark (Octicons `mark-github`, viewBox 0 0 16 16), normalized to
-/// absolute M/L/C/Z commands in the shared 24×24 space: a filled disc with the
-/// Octocat cut out.
-struct GitHubMark: Shape {
-    static let pathData = "M12 0 C5.37 0 0 5.37 0 12 C0 17.31 3.435 21.795 8.205 23.385 C8.805 23.49 9.03 23.13 9.03 22.815 C9.03 22.53 9.015 21.585 9.015 20.58 C6 21.135 5.22 19.845 4.98 19.17 C4.845 18.825 4.26 17.76 3.75 17.475 C3.33 17.25 2.73 16.695 3.735 16.68 C4.68 16.665 5.355 17.55 5.58 17.91 C6.66 19.725 8.385 19.215 9.075 18.9 C9.18 18.12 9.495 17.595 9.84 17.295 C7.17 16.995 4.38 15.96 4.38 11.37 C4.38 10.065 4.845 8.985 5.61 8.145 C5.49 7.845 5.07 6.615 5.73 4.965 C5.73 4.965 6.735 4.65 9.03 6.195 C9.99 5.925 11.01 5.79 12.03 5.79 C13.05 5.79 14.07 5.925 15.03 6.195 C17.325 4.635 18.33 4.965 18.33 4.965 C18.99 6.615 18.57 7.845 18.45 8.145 C19.215 8.985 19.68 10.05 19.68 11.37 C19.68 15.975 16.875 16.995 14.205 17.295 C14.64 17.67 15.015 18.39 15.015 19.515 C15.015 21.12 15 22.41 15 22.815 C15 23.13 15.225 23.505 15.825 23.385 C20.71 21.736 23.999 17.156 24 12 C24 5.37 18.63 0 12 0 Z"
-
+/// Lucide's `git-pull-request-arrow` icon (viewBox 0 0 24 24), drawn for
+/// stroking; callers pick the line width.
+struct GitPullRequestArrowGlyph: Shape {
     func path(in rect: CGRect) -> Path {
-        absoluteSVGPath(Self.pathData, in: rect)
-    }
-}
-
-/// The Octocat alone: the disc of `GitHubMark` minus the mark itself. The disc
-/// is inset a hair so anti-aliasing along the mark's rim leaves no sliver.
-struct GitHubOctocat: Shape {
-    func path(in rect: CGRect) -> Path {
-        let side = min(rect.width, rect.height)
-        let inset = side * 0.02
-        let disc = Path(ellipseIn: CGRect(
-            x: rect.midX - side / 2, y: rect.midY - side / 2,
-            width: side, height: side).insetBy(dx: inset, dy: inset))
-        return disc.subtracting(GitHubMark().path(in: rect))
+        var path = Path()
+        path.addEllipse(in: CGRect(x: 2, y: 3, width: 6, height: 6))
+        path.move(to: CGPoint(x: 5, y: 9))
+        path.addLine(to: CGPoint(x: 5, y: 21))
+        path.addEllipse(in: CGRect(x: 16, y: 15, width: 6, height: 6))
+        path.move(to: CGPoint(x: 15, y: 9))
+        path.addLine(to: CGPoint(x: 12, y: 6))
+        path.addLine(to: CGPoint(x: 15, y: 3))
+        path.move(to: CGPoint(x: 12, y: 6))
+        path.addLine(to: CGPoint(x: 17, y: 6))
+        path.addArc(tangent1End: CGPoint(x: 19, y: 6), tangent2End: CGPoint(x: 19, y: 8), radius: 2)
+        path.addLine(to: CGPoint(x: 19, y: 15))
+        let scale = min(rect.width, rect.height) / 24
+        return path.applying(CGAffineTransform(
+            translationX: rect.midX - 12 * scale, y: rect.midY - 12 * scale)
+            .scaledBy(x: scale, y: scale))
     }
 }
 
