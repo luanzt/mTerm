@@ -799,8 +799,8 @@ private struct SessionReorderDropDelegate: DropDelegate {
     }
 }
 
-/// A session's pull request as GitHub's PR glyph in the state color; clicking
-/// opens it.
+/// A session's pull request as GitHub's PR glyph in the state color on a white
+/// disc; clicking opens it.
 private struct PullRequestBadge: View {
     let pullRequest: SessionPullRequest
 
@@ -825,7 +825,7 @@ private struct PullRequestBadge: View {
     var body: some View {
         SessionLinkBadge(
             url: pullRequest.url,
-            color: color,
+            background: .white,
             help: "Pull request #\(pullRequest.number) (\(stateName)) — open on GitHub"
         ) { diameter in
             GitPullRequestGlyph()
@@ -836,29 +836,31 @@ private struct PullRequestBadge: View {
     }
 }
 
-/// The Linear ticket a session's branch is named after; clicking opens it.
+/// The Linear ticket a session's branch is named after, as the bare Linear
+/// mark at full badge size; clicking opens it.
 private struct LinearIssueBadge: View {
     let issue: SessionLinearIssue
 
     var body: some View {
         SessionLinkBadge(
             url: issue.url,
-            color: MTermTheme.linearIssue,
+            background: nil,
             help: "\(issue.identifier) — open in Linear"
         ) { diameter in
             LinearLogo()
                 .fill(MTermTheme.linearIssue)
-                .frame(width: diameter * 0.5, height: diameter * 0.5)
+                .frame(width: diameter, height: diameter)
         }
     }
 }
 
-/// A round sidebar badge whose circle is a translucent wash of its color and
-/// brightens on hover; clicking opens the link.
+/// A round sidebar badge: the glyph sits on a solid `background` disc that
+/// softens on hover, or, without a background, the glyph itself brightens on
+/// hover. Clicking opens the link.
 private struct SessionLinkBadge<Glyph: View>: View {
     @EnvironmentObject private var settings: AppSettings
     let url: URL
-    let color: Color
+    let background: Color?
     let help: String
     @ViewBuilder let glyph: (CGFloat) -> Glyph
     @State private var isHovering = false
@@ -869,8 +871,13 @@ private struct SessionLinkBadge<Glyph: View>: View {
             NSWorkspace.shared.open(url)
         } label: {
             glyph(diameter)
+                .opacity(background == nil && !isHovering ? 0.85 : 1)
                 .frame(width: diameter, height: diameter)
-                .background(Circle().fill(color.opacity(isHovering ? 0.28 : 0.16)))
+                .background {
+                    if let background {
+                        Circle().fill(background.opacity(isHovering ? 0.85 : 1))
+                    }
+                }
                 .contentShape(Circle())
         }
         .buttonStyle(.borderless)
