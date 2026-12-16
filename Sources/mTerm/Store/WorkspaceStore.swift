@@ -105,7 +105,31 @@ final class WorkspaceStore: ObservableObject {
     private var agentResumeDescriptors: [SessionRecord.ID: AgentResumeDescriptor] = [:] {
         didSet { durableStateDidChange() }
     }
+    /// Launch flags, directory and Claude settings of each pane's current
+    /// agent. Persisted only alongside a resume descriptor.
+    private var agentLaunchContexts: [SessionRecord.ID: AgentLaunchContext] = [:] {
+        didSet { durableStateDidChange() }
+    }
     private var agentRestorationPhases: [SessionRecord.ID: AgentRestorationPhase] = [:]
+    /// Restored panes whose resume command is held, never typed: hidden at
+    /// their shell's first idle prompt. Persisted (`SessionSnapshot.resumeHeld`)
+    /// while the phase stays `.pending`, so a helper reattach of that idle
+    /// shell still resumes instead of assuming the agent kept running.
+    private var heldRestorationIDs: Set<SessionRecord.ID> = [] {
+        didSet { durableStateDidChange() }
+    }
+    private let history: TerminalHistoryStore?
+    /// Sessions that came from the workspace snapshot at launch; only these
+    /// may be seeded with saved scrollback.
+    private(set) var restoredSessionIDs: Set<SessionRecord.ID> = []
+    /// Off-screen frames of hidden sessions, preloaded with the sizes saved
+    /// in the snapshot. Runtime layout state the deck reads while rendering,
+    /// so it is deliberately not `@Published`; its sizes are persisted with
+    /// the next snapshot write.
+    let parkedPaneFrames: ParkedPaneFrames
+    /// False when a snapshot file existed but could not be read: state it
+    /// may still name (saved scrollback, helper-hosted sessions) is kept.
+    var canPruneUnnamedSessionState: Bool { allowsSnapshotWrites }
     private var dragEndMonitor: Any?
     private var codexTitleResolutionTasks: [SessionRecord.ID: Task<Void, Never>] = [:]
     private var codexThreadIDs: [SessionRecord.ID: UUID] = [:]
@@ -121,6 +145,7 @@ final class WorkspaceStore: ObservableObject {
     init(
         defaults: UserDefaults = .standard,
         snapshotStore: WorkspaceSnapshotStore? = nil,
+        history: TerminalHistoryStore? = nil,
         codexTitleLookup: @escaping CodexTitleLookup = {
             await CodexThreadTitleResolver.title(for: $0)
         },
@@ -132,6 +157,7 @@ final class WorkspaceStore: ObservableObject {
     ) {
         self.defaults = defaults
         self.snapshotStore = snapshotStore
+        self.history = history
         self.codexTitleLookup = codexTitleLookup
         self.codexThreadIDLookup = codexThreadIDLookup
         defaults.removeObject(forKey: sessionsKey)   // clear any stale saved state
@@ -147,6 +173,11 @@ final class WorkspaceStore: ObservableObject {
             validWorkspaceIDs: Set(restoredWorkspaces.map(\.id)),
             homeDirectory: FileManager.default.homeDirectoryForCurrentUser)
         allowsSnapshotWrites = !hadSnapshotFile || restoredSnapshot != nil
+        parkedPaneFrames = ParkedPaneFrames(sizes: Dictionary(
+            (restoredSnapshot?.sessions ?? []).compactMap { session in
+                session.lastVisiblePaneSize?.cgSize.map { (session.id, $0) }
+            },
+            uniquingKeysWith: { first, _ in first }))
 
         if let restoredSnapshot {
             sessions = restoredSnapshot.sessions.map(\.sessionRecord)
@@ -167,14 +198,30 @@ final class WorkspaceStore: ObservableObject {
                 uniqueKeysWithValues: restoredSnapshot.sessions.compactMap { session in
                     session.activeAgent.map { (session.id, $0) }
                 })
+            agentLaunchContexts = Dictionary(
+                uniqueKeysWithValues: restoredSnapshot.sessions.compactMap { session in
+                    guard session.activeAgent != nil, let launch = session.agentLaunch else {
+                        return nil
+                    }
+                    return (session.id, launch)
+                })
             agentRestorationPhases = Dictionary(
                 uniqueKeysWithValues: agentResumeDescriptors.keys.map {
                     ($0, AgentRestorationPhase.pending)
                 })
+            heldRestorationIDs = Set(restoredSnapshot.sessions.compactMap { session in
+                session.resumeHeld == true && session.activeAgent != nil ? session.id : nil
+            })
+            restoredSessionIDs = Set(sessions.map(\.id))
         } else {
             sessions = [SessionRecord.shell()]
             selectedSessionID = sessions.first?.id
             grid = selectedSessionID.map(PaneGrid.single) ?? PaneGrid(columns: [])
+        }
+        // Saved scrollback of sessions the snapshot no longer names is
+        // orphaned. An unreadable snapshot may still name them, so keep it.
+        if allowsSnapshotWrites {
+            history?.prune(keeping: Set(sessions.map(\.id)))
         }
         isHydratingSnapshot = false
     }
@@ -376,10 +423,15 @@ final class WorkspaceStore: ObservableObject {
         agentSessionTitles.removeValue(forKey: session.id)
         manuallyRenamedSessionIDs.remove(session.id)
         agentResumeDescriptors.removeValue(forKey: session.id)
+        agentLaunchContexts.removeValue(forKey: session.id)
         agentRestorationPhases.removeValue(forKey: session.id)
+        heldRestorationIDs.remove(session.id)
+        restoredSessionIDs.remove(session.id)
+        history?.delete(session.id)
         if findSessionID == session.id { findSessionID = nil }
         cancelCodexTitleResolution(for: session.id)
         cancelCodexLocatorResolution(for: session.id)
+        parkedPaneFrames.forget(session.id)
         sessions.remove(at: index)
         grid.remove(session.id)
         if selectedSessionID == session.id {
@@ -459,7 +511,9 @@ final class WorkspaceStore: ObservableObject {
     /// Reported by shell integration when a pane's foreground command changes.
     /// `"claude"`, `"codex"`, or `"omp"` marks the row with the matching agent
     /// icon; any other command (or `nil` for an idle prompt) clears it.
-    func setForeground(_ id: SessionRecord.ID, command: String?) {
+    /// `commandLine` is the alias-expanded line of an agent command; its
+    /// allowlisted flags are replayed when the pane is restored.
+    func setForeground(_ id: SessionRecord.ID, command: String?, commandLine: String? = nil) {
         // A new shell command starts a fresh title scope. This also restores the
         // stable title on `precmd` idle after Ctrl-C, `/exit`, or normal exit.
         agentSessionTitles.removeValue(forKey: id)
@@ -494,6 +548,47 @@ final class WorkspaceStore: ObservableObject {
         agentWorkingSessionIDs.remove(id)
         agentAwaitingSessionIDs.remove(id)
         updateAgentRestorationState(for: id, foregroundCommand: command)
+        recordAgentLaunch(for: id, command: command, commandLine: commandLine)
+    }
+
+    private func recordAgentLaunch(
+        for id: SessionRecord.ID,
+        command: String?,
+        commandLine: String?
+    ) {
+        guard let command, TerminalHostView.agentCommands.contains(command),
+              let session = session(for: id) else {
+            if agentResumeDescriptors[id] == nil {
+                agentLaunchContexts.removeValue(forKey: id)
+            }
+            return
+        }
+        // A held restore keeps the launch it will replay.
+        guard agentRestorationPhases[id] != .pending else { return }
+        agentLaunchContexts[id] = AgentLaunchContext(
+            command: command,
+            workingDirectory: session.workingDirectory,
+            arguments: commandLine.map {
+                AgentLaunchArguments.allowlisted(commandLine: $0, for: command)
+            } ?? [])
+    }
+
+    /// Claude's live effort level or permission mode, reported by its `Stop`
+    /// hook. Replayed with the resume command.
+    func reportClaudeSettings(_ id: SessionRecord.ID, _ report: ClaudeIntegration.SettingsReport) {
+        guard claudeSessionIDs.contains(id), let session = session(for: id) else { return }
+        var launch = agentLaunchContexts[id]
+            ?? AgentLaunchContext(command: "claude", workingDirectory: session.workingDirectory)
+        guard launch.command == "claude" else { return }
+        switch report {
+        case .effort(let effort):
+            launch.claudeEffort = effort
+        case .permissionMode(let mode):
+            launch.claudePermissionMode = mode
+        }
+        if agentLaunchContexts[id] != launch {
+            agentLaunchContexts[id] = launch
+        }
     }
 
     /// Starts (or resumes) Claude's work through its `UserPromptSubmit` hook.
@@ -1038,10 +1133,58 @@ final class WorkspaceStore: ObservableObject {
         agentResumeDescriptors[id]
     }
 
+    /// Launch details replayed with `restorationIntent(for:)`.
+    func restorationLaunch(for id: SessionRecord.ID) -> AgentLaunchContext? {
+        guard agentResumeDescriptors[id] != nil else { return nil }
+        return agentLaunchContexts[id]
+    }
+
     func reportRestorationLaunched(_ id: SessionRecord.ID) {
         guard agentResumeDescriptors[id] != nil,
               agentRestorationPhases[id] == .pending else { return }
         agentRestorationPhases[id] = .launched
+        heldRestorationIDs.remove(id)
+    }
+
+    /// The restored pane was hidden at its shell's first idle prompt and
+    /// holds its resume command until it is shown.
+    func reportRestorationHeld(_ id: SessionRecord.ID) {
+        guard agentResumeDescriptors[id] != nil,
+              agentRestorationPhases[id] == .pending,
+              !heldRestorationIDs.contains(id) else { return }
+        heldRestorationIDs.insert(id)
+    }
+
+    /// True while the pane's restore is held (see `reportRestorationHeld`),
+    /// including a hold carried over from the previous run.
+    func isRestorationHeld(_ id: SessionRecord.ID) -> Bool {
+        heldRestorationIDs.contains(id)
+            && agentResumeDescriptors[id] != nil
+            && agentRestorationPhases[id] == .pending
+    }
+
+    /// The session was taken over live from the session helper: its agent
+    /// (if any) never stopped, so nothing is typed and the descriptor stays
+    /// valid while `foregroundCommand` is that agent. The recorded launch
+    /// flags are kept for a later cold restore. A held restore whose shell
+    /// is not running the agent (idle, or unknown after a crash) stays
+    /// `.pending` with its descriptor: the pane types it once shown.
+    func reportReattached(_ id: SessionRecord.ID, foregroundCommand: String?) {
+        guard session(for: id) != nil else { return }
+        let launch = agentLaunchContexts[id]
+        if agentResumeDescriptors[id] != nil {
+            let agentRuns = foregroundCommand.map(TerminalHostView.agentCommands.contains) ?? false
+            if isRestorationHeld(id), !agentRuns {
+                setForeground(id, command: foregroundCommand)
+                return
+            }
+            agentRestorationPhases[id] = .acknowledged
+            heldRestorationIDs.remove(id)
+        }
+        setForeground(id, command: foregroundCommand)
+        if let launch, agentResumeDescriptors[id] != nil, launch.command == foregroundCommand {
+            agentLaunchContexts[id] = launch
+        }
     }
 
     func reportClaudeSessionIdentity(
@@ -1065,14 +1208,18 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    /// `.restorePanes` and `.keepRunning` flush the snapshot (saved scrollback
+    /// was written by the checkpoint scheduler just before); `.startClean`
+    /// removes both.
     func prepareForTermination(_ behavior: QuitBehavior) {
         isPreparingForTermination = true
         switch behavior {
-        case .restorePanes:
+        case .restorePanes, .keepRunning:
             flushSnapshot()
         case .startClean:
             allowsSnapshotWrites = false
             snapshotStore?.discard()
+            history?.purgeAll()
         }
     }
 
@@ -1151,7 +1298,12 @@ final class WorkspaceStore: ObservableObject {
                     workspaceID: session.workspaceID,
                     createdAt: session.createdAt,
                     wasManuallyRenamed: manuallyRenamedSessionIDs.contains(session.id),
-                    activeAgent: agentResumeDescriptors[session.id])
+                    activeAgent: agentResumeDescriptors[session.id],
+                    agentLaunch: agentResumeDescriptors[session.id] == nil
+                        ? nil
+                        : agentLaunchContexts[session.id],
+                    lastVisiblePaneSize: parkedPaneFrames.lastVisibleSize(of: session.id).map(PaneSize.init),
+                    resumeHeld: isRestorationHeld(session.id) ? true : nil)
             },
             grid: PaneGridSnapshot(grid),
             savedGrid: savedGrid.map(PaneGridSnapshot.init),

@@ -3,6 +3,8 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var settings: AppSettings
+    @Environment(\.terminalCheckpoints) private var checkpoints
+    @State private var didClearScrollback = false
 
     var body: some View {
         TabView {
@@ -24,7 +26,7 @@ struct SettingsView: View {
                 .tabItem { Label("Updates", systemImage: "arrow.triangle.2.circlepath") }
         }
         .padding(20)
-        .frame(width: 540, height: 560)
+        .frame(width: 540, height: 640)
     }
 
     private var general: some View {
@@ -77,7 +79,26 @@ struct SettingsView: View {
             }
             .pickerStyle(.radioGroup)
 
-            Text("Both options stop every terminal process. Starting clean removes saved panes but keeps workspace folders and app settings.")
+            Text("Restoring and starting clean stop every terminal process; starting clean also removes saved panes but keeps workspace folders and app settings. Keep Terminals Running hands new terminals to a background helper (mTerm Sessions) so their shells and agents keep running after you quit, after a crash and across updates; the next launch reconnects them. It applies to terminals opened after you choose it, and Quit and Close All Terminals (⌥⌘Q) still stops everything. An update relaunch always restores panes.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            Toggle("Save terminal scrollback", isOn: $settings.persistsScrollback)
+
+            HStack(spacing: 10) {
+                Button("Clear Saved Scrollback") {
+                    checkpoints?.clearSavedScrollback()
+                    didClearScrollback = true
+                }
+                .disabled(checkpoints == nil)
+                if didClearScrollback {
+                    Text("Cleared")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text("Restored panes show their previous output above a “restored” line, after a quit, an update or a crash. Saved scrollback stays on this Mac, is excluded from backups and is limited to the scrollback length. Clearing removes it from disk; open terminals save again at their next prompt while saving is on.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 

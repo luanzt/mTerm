@@ -1316,7 +1316,7 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(store.sessions.count, 1)
     }
 
-    func testRestoreFallsBackToHomeForMissingDirectoryAndKeepsAgentLocator() throws {
+    func testRestoreFallsBackToHomeForMissingDirectoryAndDropsAgentLocator() throws {
         let manager = FileManager.default
         let root = manager.temporaryDirectory
             .appendingPathComponent("mterm-workspace-agent-\(UUID().uuidString)",
@@ -1355,14 +1355,12 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(
             restored.sessions[0].workingDirectory,
             manager.homeDirectoryForCurrentUser.path)
-        XCTAssertEqual(
+        XCTAssertNil(
             restored.restorationIntent(for: paneID),
-            .claude(sessionID: claudeID))
+            "Resuming in the home folder would open the wrong project")
 
         restored.flushSnapshot()
-        XCTAssertEqual(
-            snapshotStore.load()?.sessions[0].activeAgent,
-            .claude(sessionID: claudeID))
+        XCTAssertNil(snapshotStore.load()?.sessions[0].activeAgent)
     }
 
     func testFirstShellIdlePreservesPendingRestorationIntent() throws {
@@ -1409,6 +1407,65 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertNil(fixture.store.restorationIntent(for: fixture.paneID))
         fixture.store.flushSnapshot()
         XCTAssertNil(fixture.snapshotStore.load()?.sessions[0].activeAgent)
+    }
+
+    func testReattachedAgentKeepsItsLocatorUntilItExits() throws {
+        let descriptor = AgentResumeDescriptor.claude(sessionID: UUID())
+        let fixture = try makeRestorationFixture(activeAgent: descriptor)
+        defer { fixture.remove() }
+
+        fixture.store.reportReattached(fixture.paneID, foregroundCommand: "claude")
+
+        XCTAssertEqual(fixture.store.restorationIntent(for: fixture.paneID), descriptor)
+        XCTAssertTrue(fixture.store.claudeSessionIDs.contains(fixture.paneID))
+        fixture.store.setForeground(fixture.paneID, command: nil)
+        XCTAssertNil(fixture.store.restorationIntent(for: fixture.paneID),
+                     "the agent ended after the reattach")
+    }
+
+    func testReattachedIdleShellDropsTheLocatorOfTheAgentThatEndedWhileDetached() throws {
+        let fixture = try makeRestorationFixture(activeAgent: .claude(sessionID: UUID()))
+        defer { fixture.remove() }
+        XCTAssertNotNil(fixture.store.restorationIntent(for: fixture.paneID),
+                        "precondition: the snapshot's locator was restored")
+
+        fixture.store.reportReattached(fixture.paneID, foregroundCommand: nil)
+
+        XCTAssertNil(fixture.store.restorationIntent(for: fixture.paneID))
+    }
+
+    func testLastVisiblePaneSizeSurvivesTheSnapshotAndPreloadsParking() throws {
+        let fixture = try makeRestorationFixture(activeAgent: nil)
+        defer { fixture.remove() }
+        let visible = CGRect(x: 6, y: 6, width: 594, height: 388)
+        _ = fixture.store.parkedPaneFrames.frame(
+            for: fixture.paneID, visible: visible, deckSize: CGSize(width: 1200, height: 800))
+        fixture.store.flushSnapshot()
+        XCTAssertEqual(fixture.snapshotStore.load()?.sessions[0].lastVisiblePaneSize,
+                       PaneSize(width: 594, height: 388))
+
+        let relaunched = WorkspaceStore(
+            defaults: UserDefaults(suiteName: UUID().uuidString)!,
+            snapshotStore: fixture.snapshotStore)
+        let parked = relaunched.parkedPaneFrames.frame(
+            for: fixture.paneID, visible: nil, deckSize: CGSize(width: 1200, height: 800))
+        XCTAssertEqual(parked.size, visible.size,
+                       "a never-shown restored session parks at its saved size, not the deck size")
+    }
+
+    /// Review P3: a parseable but absurd saved size from a damaged file must
+    /// never size a hidden pane (its grid would trap or exhaust memory).
+    func testDamagedLastVisiblePaneSizeIsIgnored() {
+        XCTAssertEqual(PaneSize(width: 16_384, height: 1).cgSize, CGSize(width: 16_384, height: 1))
+        for size in [
+            PaneSize(width: 1e12, height: 400),
+            PaneSize(width: 600, height: 16_385),
+            PaneSize(width: .infinity, height: 400),
+            PaneSize(width: .nan, height: 400),
+            PaneSize(width: 0.5, height: 400),
+        ] {
+            XCTAssertNil(size.cgSize, "\(size)")
+        }
     }
 
     func testAcknowledgedLiveClaudeExitClearsLocator() throws {

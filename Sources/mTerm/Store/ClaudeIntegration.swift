@@ -101,6 +101,32 @@ enum ClaudeIntegration {
         return UUID(uuidString: String(fields[2]))
     }
 
+    /// Live session settings Claude's `Stop` hook reports for resume replay.
+    enum SettingsReport: Equatable {
+        case effort(String)
+        case permissionMode(String)
+    }
+
+    /// `OSC 777;effort;mTerm Claude;<level>` / `OSC 777;mode;mTerm Claude;<mode>`,
+    /// accepted only while Claude owns the pane and only for allowlisted values.
+    static func settingsReport(
+        from payload: ArraySlice<UInt8>,
+        foregroundCommand: String?
+    ) -> SettingsReport? {
+        guard foregroundCommand == "claude",
+              let text = payloadText(payload) else { return nil }
+        let fields = text.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
+        guard fields.count == 3, fields[1] == payloadMarker else { return nil }
+        switch fields[0] {
+        case "effort" where AgentLaunchArguments.isValidClaudeEffort(fields[2]):
+            return .effort(fields[2])
+        case "mode" where AgentLaunchArguments.isValidClaudePermissionMode(fields[2]):
+            return .permissionMode(fields[2])
+        default:
+            return nil
+        }
+    }
+
     private static func payloadText(_ payload: ArraySlice<UInt8>) -> String? {
         guard payload.allSatisfy({ $0 >= 0x20 || $0 == 0x09 }),
               let text = String(bytes: payload, encoding: .utf8) else {
@@ -277,8 +303,11 @@ enum ClaudeIntegration {
     }()
 
     /// Read stdin before exiting so Claude never races a closed hook input pipe.
-    /// Only SessionStart extracts its official session_id; no branch reads prompt,
-    /// transcript, tool, or assistant content.
+    /// SessionStart extracts only its official session_id, and Stop extracts
+    /// only the `effort.level` and `permission_mode` metadata (validated
+    /// against fixed values, skipped for subagents) so a restored pane can
+    /// resume with the same settings; no branch reads prompt, transcript,
+    /// tool, or assistant content.
     private static let hookScript = """
     #!/bin/sh
     input="$(cat)"
@@ -323,7 +352,26 @@ enum ClaudeIntegration {
         printf '{"terminalSequence":"\\\\u001b]777;state;mTerm Claude;turn_started\\\\u0007"}\\n'
         ;;
       turn_completed)
-        printf '{"terminalSequence":"\\\\u001b]777;state;mTerm Claude;turn_completed\\\\u0007"}\\n'
+        settings_sequence=''
+        agent_id="$(printf '%s' "$input" | /usr/bin/plutil -extract agent_id raw -o - - 2>/dev/null || true)"
+        if [ -z "$agent_id" ]; then
+          effort="$(printf '%s' "$input" | /usr/bin/plutil -extract effort.level raw -o - - 2>/dev/null || true)"
+          case "$effort" in
+            low|medium|high|xhigh|max)
+              settings_sequence="${settings_sequence}\\\\u001b]777;effort;mTerm Claude;${effort}\\\\u0007"
+              ;;
+          esac
+          permission_mode="$(printf '%s' "$input" | /usr/bin/plutil -extract permission_mode raw -o - - 2>/dev/null || true)"
+          case "$permission_mode" in
+            ''|*[!A-Za-z]*) ;;
+            *)
+              if [ "${#permission_mode}" -le 32 ]; then
+                settings_sequence="${settings_sequence}\\\\u001b]777;mode;mTerm Claude;${permission_mode}\\\\u0007"
+              fi
+              ;;
+          esac
+        fi
+        printf '{"terminalSequence":"%s\\\\u001b]777;state;mTerm Claude;turn_completed\\\\u0007"}\\n' "$settings_sequence"
         ;;
       turn_failed)
         # StopFailure ignores hook output, so write the non-notifying state

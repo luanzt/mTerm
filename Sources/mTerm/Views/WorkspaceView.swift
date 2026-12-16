@@ -1104,8 +1104,16 @@ private func absoluteSVGPath(_ pathData: String, in rect: CGRect) -> Path {
 /// TUIs (Claude Code, OMP) answer SIGWINCH by clearing scrollback (ED3) and
 /// replaying the transcript. SwiftTerm keeps a scrolled-back viewport pinned
 /// through that replay, so the session reappeared at the top of its history.
+///
+/// Owned by `WorkspaceStore`, which preloads the sizes saved in the workspace
+/// snapshot so a restored or reattached session parks (and is born) at the
+/// size it last had on screen, not at the deck size.
 final class ParkedPaneFrames {
-    private var sizes: [SessionRecord.ID: CGSize] = [:]
+    private var sizes: [SessionRecord.ID: CGSize]
+
+    init(sizes: [SessionRecord.ID: CGSize] = [:]) {
+        self.sizes = sizes
+    }
 
     /// Returns `visible` (remembering its size) for a grid pane; otherwise an
     /// off-screen rect at the session's last visible size, or the deck size if
@@ -1119,12 +1127,22 @@ final class ParkedPaneFrames {
         return CGRect(x: -size.width - 10, y: 0,
                       width: max(size.width, 1), height: max(size.height, 1))
     }
+
+    /// The session's last on-screen size, if it was ever visible.
+    func lastVisibleSize(of id: SessionRecord.ID) -> CGSize? {
+        sizes[id]
+    }
+
+    func forget(_ id: SessionRecord.ID) {
+        sizes.removeValue(forKey: id)
+    }
 }
 
 private struct TerminalDeck: View {
     @EnvironmentObject private var workspace: WorkspaceStore
     @EnvironmentObject private var settings: AppSettings
-    @State private var parkedFrames = ParkedPaneFrames()
+    private var parkedFrames: ParkedPaneFrames { workspace.parkedPaneFrames }
+    @Environment(\.terminalSessionHosting) private var hosting
 
     /// Breathing room between panes (and around the deck edge). Panes are inset
     /// by half of this on every side so adjacent panes are separated by a full
@@ -1160,6 +1178,12 @@ private struct TerminalDeck: View {
             .coordinateSpace(name: "deck")
         }
         .background(MTermTheme.deck)
+        .overlay(alignment: .top) {
+            if let hosting {
+                SessionHostNoticeBanner(hosting: hosting)
+                    .padding(.top, 10)
+            }
+        }
     }
 
     private var emptyState: some View {
@@ -1274,6 +1298,36 @@ private struct TerminalDeck: View {
     }
 }
 
+/// One-time, non-modal notice that "Keep Terminals Running" fell back to
+/// in-process terminals for this run. Click to dismiss.
+private struct SessionHostNoticeBanner: View {
+    @ObservedObject var hosting: TerminalSessionHosting
+
+    var body: some View {
+        if let notice = hosting.notice {
+            Button {
+                hosting.dismissNotice()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle")
+                    Text(notice)
+                        .lineLimit(2)
+                    Image(systemName: "xmark")
+                        .foregroundStyle(MTermTheme.dim)
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(MTermTheme.text)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Capsule().fill(MTermTheme.header.opacity(0.94)))
+                .overlay(Capsule().stroke(MTermTheme.accent.opacity(0.6), lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .frame(maxWidth: 640)
+        }
+    }
+}
+
 /// A transparent drag strip that sits in the gutter between two panes. It shows
 /// a thin accent line only while hovered, and swaps in the resize cursor, so the
 /// deck reads as clean spacing until the user reaches for a divider.
@@ -1315,6 +1369,8 @@ private struct TerminalPane: View {
     /// Not observed here: each pane would re-render on every dictation update.
     /// The pill host and mic button observe it themselves.
     @Environment(\.dictationController) private var dictation
+    @Environment(\.terminalCheckpoints) private var checkpoints
+    @Environment(\.terminalSessionHosting) private var hosting
     let session: SessionRecord
     let isVisible: Bool
     @State private var dropZone: DropZone?
@@ -1342,8 +1398,12 @@ private struct TerminalPane: View {
                                  themeID: settings.themeID,
                                  restorationIntent: workspace.restorationIntent(
                                      for: session.id),
+                                 restorationLaunch: workspace.restorationLaunch(
+                                     for: session.id),
+                                 restorationHeld: workspace.isRestorationHeld(session.id),
+                                 checkpoints: checkpoints,
                                  onForeground: {
-                                     workspace.setForeground(session.id, command: $0)
+                                     workspace.setForeground(session.id, command: $0, commandLine: $1)
                                      // A finished command may have switched
                                      // branches (git switch, gh pr checkout).
                                      if $0 == nil { pullRequests.checkBranch(of: session.id) }
@@ -1372,6 +1432,9 @@ private struct TerminalPane: View {
                                  onRestorationLaunched: {
                                      workspace.reportRestorationLaunched(session.id)
                                  },
+                                 onRestorationHeld: {
+                                     workspace.reportRestorationHeld(session.id)
+                                 },
                                  onClaudeSessionIdentity: {
                                      workspace.reportClaudeSessionIdentity(
                                          session.id,
@@ -1379,6 +1442,9 @@ private struct TerminalPane: View {
                                  },
                                  onOMPSessionFile: {
                                      workspace.reportOMPSessionFile(session.id, path: $0)
+                                 },
+                                 onClaudeSettings: {
+                                     workspace.reportClaudeSettings(session.id, $0)
                                  },
                                  onSelect: {
                                      workspace.selectedSessionID = session.id
@@ -1388,6 +1454,10 @@ private struct TerminalPane: View {
                                  },
                                  onProcessTeardown: {
                                      terminalProcesses.terminate(session.id)
+                                 },
+                                 hosting: hosting,
+                                 onReattached: {
+                                     workspace.reportReattached(session.id, foregroundCommand: $0)
                                  })
                     .padding(10)
                     .overlay(alignment: .topTrailing) {

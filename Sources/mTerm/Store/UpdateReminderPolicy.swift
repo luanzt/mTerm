@@ -15,6 +15,9 @@ final class UpdateReminderPolicy: NSObject, SPUUpdaterDelegate {
 
     private let defaults: UserDefaults
     private let now: () -> Date
+    /// Set when Sparkle is about to terminate mTerm to relaunch the update;
+    /// that quit restores sessions regardless of the quit setting.
+    var onWillRelaunch: () -> Void = {}
 
     init(defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.defaults = defaults
@@ -53,6 +56,10 @@ final class UpdateReminderPolicy: NSObject, SPUUpdaterDelegate {
                  forUpdate updateItem: SUAppcastItem,
                  state: SPUUserUpdateState) {
         record(choice)
+    }
+
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) {
+        onWillRelaunch()
     }
 }
 

@@ -26,16 +26,25 @@ struct WorkspaceSnapshot: Codable, Equatable {
                !validWorkspaceIDs.contains(workspaceID) {
                 session.workspaceID = nil
             }
-            var isDirectory: ObjCBool = false
-            let directoryExists = fileManager.fileExists(
-                atPath: session.workingDirectory,
-                isDirectory: &isDirectory)
-            if !directoryExists || !isDirectory.boolValue {
+            let recordedDirectory = session.workingDirectory
+            if !Self.isDirectory(recordedDirectory, fileManager: fileManager) {
                 session.workingDirectory = homeDirectory.path
             }
             if let activeAgent = session.activeAgent,
                TerminalSessionRestoration.command(for: activeAgent) == nil {
                 session.activeAgent = nil
+            }
+            // Resuming in another folder would open the wrong project, so an
+            // agent whose directory vanished stays a plain shell.
+            if session.activeAgent != nil {
+                let agentDirectory = session.agentLaunch?.workingDirectory ?? recordedDirectory
+                if !Self.isDirectory(agentDirectory, fileManager: fileManager) {
+                    session.activeAgent = nil
+                }
+            }
+            if session.activeAgent == nil {
+                session.agentLaunch = nil
+                session.resumeHeld = nil
             }
             repairedSessions.append(session)
         }
@@ -72,12 +81,52 @@ struct WorkspaceSnapshot: Codable, Equatable {
 
         return WorkspaceSnapshot(
             schemaVersion: schemaVersion,
-            sessions: repairedSessions,
+            sessions: Self.claimingEachAgentOnce(
+                repairedSessions,
+                preferring: [repairedSelection].compactMap { $0 } + repairedGrid.paneIDs),
             grid: PaneGridSnapshot(repairedGrid),
             savedGrid: repairedSavedGrid.map(PaneGridSnapshot.init),
             selectedSessionID: repairedSelection,
             isSidebarVisible: isSidebarVisible,
             sessionSequence: max(sessionSequence, 0))
+    }
+
+    /// Two panes holding the same Claude conversation, Codex thread or OMP
+    /// session file would both resume it. Keep one claim per locator: the
+    /// selected pane, then a visible pane, then the first in sidebar order.
+    private static func claimingEachAgentOnce(
+        _ sessions: [SessionSnapshot],
+        preferring preferredIDs: [UUID]
+    ) -> [SessionSnapshot] {
+        func rank(_ id: UUID) -> Int {
+            preferredIDs.firstIndex(of: id) ?? preferredIDs.count
+        }
+        var claimant: [AgentResumeDescriptor: (id: UUID, rank: Int, order: Int)] = [:]
+        for (order, session) in sessions.enumerated() {
+            guard let agent = session.activeAgent else { continue }
+            let candidate = (id: session.id, rank: rank(session.id), order: order)
+            if let current = claimant[agent],
+               (current.rank, current.order) <= (candidate.rank, candidate.order) {
+                continue
+            }
+            claimant[agent] = candidate
+        }
+        return sessions.map { session in
+            guard let agent = session.activeAgent, claimant[agent]?.id != session.id else {
+                return session
+            }
+            var unclaimed = session
+            unclaimed.activeAgent = nil
+            unclaimed.agentLaunch = nil
+            unclaimed.resumeHeld = nil
+            return unclaimed
+        }
+    }
+
+    private static func isDirectory(_ path: String, fileManager: FileManager) -> Bool {
+        var isDirectory: ObjCBool = false
+        return fileManager.fileExists(atPath: path, isDirectory: &isDirectory)
+            && isDirectory.boolValue
     }
 }
 
@@ -89,6 +138,18 @@ struct SessionSnapshot: Codable, Equatable {
     var createdAt: Date
     var wasManuallyRenamed: Bool
     var activeAgent: AgentResumeDescriptor?
+    /// How the active agent was launched; replayed with its resume command.
+    /// Optional so snapshots written before it existed still decode.
+    var agentLaunch: AgentLaunchContext? = nil
+    /// The pane's last on-screen size in points, preloaded into
+    /// `ParkedPaneFrames` so a hidden session is parked (and its PTY sized)
+    /// as it was last shown. Optional so older snapshots still decode.
+    var lastVisiblePaneSize: PaneSize? = nil
+    /// True when the pane's resume command was still held (never typed: the
+    /// pane stayed hidden at its first idle prompt). A helper session that
+    /// kept that idle shell running then still resumes when shown. Optional
+    /// so older snapshots still decode.
+    var resumeHeld: Bool? = nil
 
     var sessionRecord: SessionRecord {
         SessionRecord(
@@ -101,7 +162,34 @@ struct SessionSnapshot: Codable, Equatable {
     }
 }
 
-enum AgentResumeDescriptor: Codable, Equatable {
+/// A pane frame size in points.
+struct PaneSize: Codable, Equatable {
+    var width: Double
+    var height: Double
+
+    init(width: Double, height: Double) {
+        self.width = width
+        self.height = height
+    }
+
+    init(_ size: CGSize) {
+        self.init(width: Double(size.width), height: Double(size.height))
+    }
+
+    /// Larger than any real deck, small enough that a grid derived from it
+    /// stays allocatable.
+    static let maximumDimension: Double = 16_384
+
+    /// Nil for a non-finite, empty or absurdly large size from a damaged file.
+    var cgSize: CGSize? {
+        guard width.isFinite, height.isFinite,
+              (1...Self.maximumDimension).contains(width),
+              (1...Self.maximumDimension).contains(height) else { return nil }
+        return CGSize(width: width, height: height)
+    }
+}
+
+enum AgentResumeDescriptor: Codable, Hashable {
     case claude(sessionID: UUID)
     case codex(locator: CodexResumeLocator)
     /// OMP resumes by the session file its process holds open for writing.
@@ -150,7 +238,7 @@ enum AgentResumeDescriptor: Codable, Equatable {
     }
 }
 
-enum CodexResumeLocator: Codable, Equatable {
+enum CodexResumeLocator: Codable, Hashable {
     case threadID(UUID)
     case name(String)
 
@@ -185,6 +273,45 @@ enum CodexResumeLocator: Codable, Equatable {
             try container.encode(Kind.name, forKey: .kind)
             try container.encode(name, forKey: .name)
         }
+    }
+}
+
+/// Launch details of a pane's active agent, recorded when shell integration
+/// reported the agent starting and refined by Claude's hooks. Every value is
+/// re-validated against the allowlist before it is replayed.
+struct AgentLaunchContext: Codable, Equatable {
+    /// The agent command the context belongs to (`claude`, `codex`, `omp`).
+    var command: String
+    /// The shell's directory when the agent started.
+    var workingDirectory: String?
+    /// Allowlisted launch flags, canonical form: `["--model", "opus"]`.
+    var arguments: [String] = []
+    /// Claude's live effort level, from its hooks.
+    var claudeEffort: String?
+    /// Claude's live permission mode, from its hooks.
+    var claudePermissionMode: String?
+
+    init(
+        command: String,
+        workingDirectory: String? = nil,
+        arguments: [String] = [],
+        claudeEffort: String? = nil,
+        claudePermissionMode: String? = nil
+    ) {
+        self.command = command
+        self.workingDirectory = workingDirectory
+        self.arguments = arguments
+        self.claudeEffort = claudeEffort
+        self.claudePermissionMode = claudePermissionMode
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        command = try container.decode(String.self, forKey: .command)
+        workingDirectory = try container.decodeIfPresent(String.self, forKey: .workingDirectory)
+        arguments = try container.decodeIfPresent([String].self, forKey: .arguments) ?? []
+        claudeEffort = try container.decodeIfPresent(String.self, forKey: .claudeEffort)
+        claudePermissionMode = try container.decodeIfPresent(String.self, forKey: .claudePermissionMode)
     }
 }
 

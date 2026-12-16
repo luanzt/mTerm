@@ -404,6 +404,9 @@ final class RemoteControl: ObservableObject, RemoteServerDelegate {
             guard subscribe(connection, to: session) else { return }
             let effect = ownership.open(client: clientID, session: session, grid: grid)
             applyAndEnsureScreen(effect, session: session, connection: connection)
+            // Opening is a real client action: a restored agent held while
+            // its pane was hidden resumes now, at the client's grid.
+            terminal(for: session)?.onRemoteOpen()
         case .attach(let session, let grid):
             guard subscribe(connection, to: session) else { return }
             let effect = ownership.report(client: clientID, session: session, grid: grid)

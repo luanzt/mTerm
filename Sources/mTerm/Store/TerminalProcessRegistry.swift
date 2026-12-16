@@ -24,6 +24,12 @@ final class TerminalProcessRegistry: ObservableObject {
             force: force)
     }
 
+    /// Stops tracking a session without signalling it: its shell was handed
+    /// back to the session helper and must outlive the app.
+    func release(_ sessionID: SessionRecord.ID) {
+        terminalSessionIDs.removeValue(forKey: sessionID)
+    }
+
     func terminateAll(force: Bool = false) {
         let sessionIDs = Set(terminalSessionIDs.values)
         terminalSessionIDs.removeAll()

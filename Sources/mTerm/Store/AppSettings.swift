@@ -19,6 +19,9 @@ enum NewTerminalPlacement: String, CaseIterable, Identifiable {
 enum QuitBehavior: String, CaseIterable, Identifiable {
     case restorePanes
     case startClean
+    /// Quit detaches terminals hosted by the session helper instead of
+    /// stopping them; the next launch reattaches them.
+    case keepRunning
 
     var id: String { rawValue }
 
@@ -26,7 +29,44 @@ enum QuitBehavior: String, CaseIterable, Identifiable {
         switch self {
         case .restorePanes: "Restore Panes on Next Launch"
         case .startClean: "Start with a Clean Terminal"
+        case .keepRunning: "Keep Terminals Running"
         }
+    }
+}
+
+/// What `applicationShouldTerminate` does with durable state and processes.
+struct TerminationPlan: Equatable {
+    /// Applied to the workspace snapshot (and, for `.startClean`, saved
+    /// scrollback). `.keepRunning` saves it like `.restorePanes`.
+    var behavior: QuitBehavior
+    /// Capture every pane's final checkpoint before processes are stopped
+    /// or handed back.
+    var writesFinalCheckpoints: Bool
+    /// Detach helper-hosted sessions instead of killing them.
+    var keepsHostedSessionsRunning: Bool
+
+    /// A Sparkle update relaunch always restores, whatever the quit setting:
+    /// the user did not ask to end their sessions (with `.keepRunning` they
+    /// simply survive). ⌘Q follows the setting. "Quit and Close All
+    /// Terminals" stops every process, so `.keepRunning` degrades to
+    /// `.restorePanes` for it.
+    static func make(
+        quitBehavior: QuitBehavior,
+        isUpdateRelaunch: Bool,
+        persistsScrollback: Bool,
+        closesAllTerminals: Bool = false
+    ) -> TerminationPlan {
+        var behavior = quitBehavior
+        if closesAllTerminals, behavior == .keepRunning {
+            behavior = .restorePanes
+        }
+        if isUpdateRelaunch, behavior == .startClean {
+            behavior = .restorePanes
+        }
+        return TerminationPlan(
+            behavior: behavior,
+            writesFinalCheckpoints: behavior != .startClean && persistsScrollback,
+            keepsHostedSessionsRunning: behavior == .keepRunning)
     }
 }
 
@@ -49,6 +89,7 @@ final class AppSettings: ObservableObject {
         static let ansiColors = "mterm.settings.ansiColors"
         static let newTerminalPlacement = "mterm.settings.newTerminalPlacement"
         static let quitBehavior = "mterm.settings.quitBehavior"
+        static let persistsScrollback = "mterm.settings.persistScrollback"
         static let themeID = "mterm.settings.themeID"
         static let scrollbackLines = "mterm.settings.scrollbackLines"
         static let voiceEnabled = "mterm.settings.voice.enabled"
@@ -129,6 +170,12 @@ final class AppSettings: ObservableObject {
         didSet {
             defaults.set(quitBehavior.rawValue, forKey: Key.quitBehavior)
         }
+    }
+
+    /// Saves each pane's scrollback so it comes back after quit, update or
+    /// crash. Turning it off deletes what was saved.
+    @Published var persistsScrollback: Bool {
+        didSet { defaults.set(persistsScrollback, forKey: Key.persistsScrollback) }
     }
 
     @Published var themeID: MTermThemeID {
@@ -213,6 +260,7 @@ final class AppSettings: ObservableObject {
         quitBehavior = defaults.string(forKey: Key.quitBehavior)
             .flatMap(QuitBehavior.init(rawValue:))
             ?? .restorePanes
+        persistsScrollback = defaults.object(forKey: Key.persistsScrollback) as? Bool ?? true
 
         let storedTheme = defaults.string(forKey: Key.themeID)
             .flatMap(MTermThemeID.init(rawValue:)) ?? .emerald

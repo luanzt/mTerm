@@ -26,6 +26,23 @@ pane-layout, updater, or release behavior.
   parked off-screen so their shell processes keep running.
 - Keep terminal pane frames non-animated; intermediate PTY resizes create a
   SIGWINCH/prompt-redraw storm.
+- Quitting stops every terminal process (`TerminalProcessRegistry`), helper
+  shells included, except under `QuitBehavior.keepRunning`: then shells the
+  session helper (`MTermSessionHost`, `mTerm Sessions.app`) hosts are
+  untracked, released and detached so they survive ⌘Q, crashes and Sparkle
+  updates; in-process shells still stop. The helper is the only detached-PTY
+  mechanism; ad-hoc builds and helper failures fall back to in-process PTYs.
+- Reattaching a helper session must never resize its PTY: pin the view to the
+  PTY grid before adopting the descriptor and keep the pin until the pane is
+  shown (`FileDroppableTerminalView.reattachedGrid`); a pane already visible
+  is unpinned once, after `didReattach` applied its foreground state.
+- A restored agent resume held in a hidden pane stays held (persisted as
+  `SessionSnapshot.resumeHeld`) across quits and helper reattach until the
+  pane is shown or opened remotely; never discard it while the helper reports
+  the shell idle or unknown.
+- All live screen snapshots come from `TerminalScreenSerializer`
+  (MTermSessionHost); the iPad `screen` frame uses `.remoteMirror`, whose
+  bytes must not change.
 - Keep `NSHostingView.sizingOptions = []` and the deck's top-leading alignment.
 - Keep mTerm's child-process terminal identity and capability advertisement in
   `ShellIntegration.terminalBaseEnvironment`. OSC 8-capable CLI renderers rely
@@ -57,14 +74,18 @@ visible grid pane.
 - Keep the pinned `luanzt/SwiftTerm` fork. It disables buffer reflow to prevent
   duplicated shell prompts during resize, exposes separate resting/highlight
   link colors plus an activation-aware pointing-hand cursor, keeps a manual
-  selection alive while output streams with mouse tracking off, and erases
-  Sixel/iTerm2 image cells that are erased or overwritten; do not silently
-  switch to upstream.
+  selection alive while output streams with mouse tracking off, erases
+  Sixel/iTerm2 image cells that are erased or overwritten, adopts/releases a
+  PTY the session helper forked, and exposes the mode/buffer accessors the
+  snapshot writer needs; do not silently switch to upstream.
 - Sparkle is the in-app updater. Keep the standard updater controller retained
   by `MTermAppDelegate` and keep Check for Updates wired to it.
 - Packaging must embed `Sparkle.framework`, add its executable rpath, include
   the Sparkle feed/public-key Info.plist values, preserve nested signatures, and
-  verify the completed bundle.
+  verify the completed bundle. It must also assemble
+  `Contents/Helpers/mTerm Sessions.app` from `mterm-session-host`, sign it
+  first with the app's identity and `--identifier com.luanzt.mterm`, and check
+  that its designated requirement equals the app's.
 
 ## Releases
 
