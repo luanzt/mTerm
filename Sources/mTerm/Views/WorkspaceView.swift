@@ -800,7 +800,7 @@ private struct SessionReorderDropDelegate: DropDelegate {
 }
 
 /// A session's pull request as the git-pull-request-arrow glyph in the PR's
-/// state color on a small white disc; clicking opens it.
+/// state color on a translucent wash of that color; clicking opens it.
 private struct PullRequestBadge: View {
     let pullRequest: SessionPullRequest
 
@@ -825,19 +825,13 @@ private struct PullRequestBadge: View {
     var body: some View {
         SessionLinkBadge(
             url: pullRequest.url,
-            tile: nil,
+            backdrop: .wash(color),
             help: "Pull request #\(pullRequest.number) (\(stateName)) — open on GitHub"
         ) { side in
-            // The disc matches the white Linear mark inside its black tile,
-            // the part of that badge that actually reads on the dark sidebar.
-            let disc = side * 0.62
             GitPullRequestArrowGlyph()
                 .stroke(color, style: StrokeStyle(
-                    lineWidth: disc * 0.62 * 3 / 24, lineCap: .round, lineJoin: .round))
-                .frame(width: disc * 0.62, height: disc * 0.62)
-                .frame(width: disc, height: disc)
-                .background(Circle().fill(MTermTheme.pullRequestBadgeBackground))
-                .frame(width: side, height: side)
+                    lineWidth: side * 0.6 * 3 / 24, lineCap: .round, lineJoin: .round))
+                .frame(width: side * 0.6, height: side * 0.6)
         }
     }
 }
@@ -850,8 +844,8 @@ private struct LinearIssueBadge: View {
     var body: some View {
         SessionLinkBadge(
             url: issue.url,
-            tile: .init(background: MTermTheme.linearBadgeBackground,
-                        border: MTermTheme.linearBadgeBorder),
+            backdrop: .tile(background: MTermTheme.linearBadgeBackground,
+                            border: MTermTheme.linearBadgeBorder),
             help: "\(issue.identifier) — open in Linear"
         ) { side in
             LinearLogo()
@@ -861,38 +855,42 @@ private struct LinearIssueBadge: View {
     }
 }
 
-/// A sidebar badge: the glyph either sits on a solid rounded-square `tile`
-/// with a thin border, or stands alone (a round mark). It softens on hover;
-/// clicking opens the link.
+/// A sidebar badge: the glyph sits either on a solid rounded-square tile with
+/// a thin border, which softens on hover, or on a round translucent wash of
+/// its color, which deepens on hover. Clicking opens the link.
 private struct SessionLinkBadge<Glyph: View>: View {
-    struct Tile {
-        let background: Color
-        let border: Color
+    enum Backdrop {
+        case tile(background: Color, border: Color)
+        case wash(Color)
     }
 
     @EnvironmentObject private var settings: AppSettings
     let url: URL
-    let tile: Tile?
+    let backdrop: Backdrop
     let help: String
     @ViewBuilder let glyph: (CGFloat) -> Glyph
     @State private var isHovering = false
 
     var body: some View {
         let side = CGFloat(settings.sidebarFontSize + 6)
-        let shape = RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
+        let tileShape = RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
         Button {
             NSWorkspace.shared.open(url)
         } label: {
-            glyph(side)
-                .frame(width: side, height: side)
-                .background {
-                    if let tile {
-                        shape.fill(tile.background)
-                            .overlay(shape.strokeBorder(tile.border, lineWidth: 1))
-                    }
-                }
-                .opacity(isHovering ? 0.85 : 1)
-                .contentShape(tile == nil ? AnyShape(Circle()) : AnyShape(shape))
+            switch backdrop {
+            case let .tile(background, border):
+                glyph(side)
+                    .frame(width: side, height: side)
+                    .background(tileShape.fill(background))
+                    .overlay(tileShape.strokeBorder(border, lineWidth: 1))
+                    .opacity(isHovering ? 0.85 : 1)
+                    .contentShape(tileShape)
+            case let .wash(color):
+                glyph(side)
+                    .frame(width: side, height: side)
+                    .background(Circle().fill(color.opacity(isHovering ? 0.28 : 0.16)))
+                    .contentShape(Circle())
+            }
         }
         .buttonStyle(.borderless)
         .fixedSize()

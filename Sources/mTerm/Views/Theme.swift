@@ -180,13 +180,12 @@ enum MTermTheme {
     static let terminalIconChevron = Color(hex: 0x32D74B)
     static let terminalIconUnderscore = Color(hex: 0xFFFFFF)
     static let agentAttention = Color(hex: 0xFACC15)  // sidebar bell: agent done / waiting
-    // GitHub's light-mode pull request state colors: the PR badge is a pull
-    // request glyph in one of them on a white disc.
-    static let pullRequestOpen = Color(hex: 0x1A7F37)
-    static let pullRequestDraft = Color(hex: 0x59636E)
-    static let pullRequestMerged = Color(hex: 0x8250DF)
-    static let pullRequestClosed = Color(hex: 0xCF222E)
-    static let pullRequestBadgeBackground = Color(hex: 0xFFFFFF)
+    // GitHub's dark-mode pull request state colors: the PR badge draws its
+    // glyph in one of them on a translucent wash of the same color.
+    static let pullRequestOpen = Color(hex: 0x3FB950)
+    static let pullRequestDraft = Color(hex: 0x8B949E)
+    static let pullRequestMerged = Color(hex: 0xA371F7)
+    static let pullRequestClosed = Color(hex: 0xF85149)
     // Linear's app-icon look: white mark on a black tile.
     static let linearBadgeBackground = Color(hex: 0x000000)
     static let linearBadgeBorder = Color(hex: 0x000000)
