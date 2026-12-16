@@ -647,8 +647,12 @@ only host of shells; the iPad runs its own SwiftTerm emulator and UI.
   Network.framework, main queue so frames keep PTY/input order). Clients must
   connect through `RemoteProtocol.endpoint(host:port:)` (a URL endpoint); a
   host/port endpoint aborts the WebSocket handshake. The 32-byte key lives in
-  the Keychain (`RemoteKeyStore`) and travels only in the `mterm://pair` link
-  from Settings › Remote. The server is off by default.
+  `~/Library/Application Support/mTerm/remote/pairing-key` (0600 in a 0700
+  directory, `RemoteKeyStore`), not the login Keychain: a self-signed app has
+  no Team ID, so Keychain items were bound to one build's cdhash and asked for
+  the login password after every update. A missing file migrates the old
+  `com.mterm.remote` Keychain item once. The key travels only in the
+  `mterm://pair` link from Settings › Remote. The server is off by default.
 - **Size ownership:** `RemoteOwnership` decides the PTY size per session. Real
   client actions (`open`, `input`, `claim`) claim it; passive `attach` and
   `viewport` reports never move ownership (they only refit the current owner).

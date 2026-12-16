@@ -254,7 +254,8 @@ final class TerminalHistoryStore: @unchecked Sendable {
         didPrepareRoot = true
     }
 
-    private static func makePrivateDirectory(_ url: URL) throws {
+    /// Also used for other private state, such as the remote pairing key.
+    static func makePrivateDirectory(_ url: URL) throws {
         try FileManager.default.createDirectory(
             at: url,
             withIntermediateDirectories: true,
@@ -263,7 +264,7 @@ final class TerminalHistoryStore: @unchecked Sendable {
         guard chmod(url.path, 0o700) == 0 else { throw posixError() }
     }
 
-    private static func writePrivateFile(_ data: Data, to url: URL) throws {
+    static func writePrivateFile(_ data: Data, to url: URL) throws {
         let temporary = url.deletingLastPathComponent()
             .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)

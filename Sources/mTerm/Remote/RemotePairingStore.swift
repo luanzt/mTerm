@@ -9,36 +9,70 @@ protocol RemoteKeyStorage {
     func save(_ key: Data) -> Bool
 }
 
-/// Persists the remote-control pre-shared key in the login Keychain.
+/// Persists the remote-control pre-shared key in a private file
+/// (`~/Library/Application Support/mTerm/remote/pairing-key`: 0600 inside a
+/// 0700 directory). Not the login Keychain: mTerm is self-signed without a
+/// Team ID, so the Keychain binds an item to one build's cdhash and asked for
+/// the login password after every update.
 struct RemoteKeyStore: RemoteKeyStorage {
+    var fileURL = RemoteKeyStore.defaultFileURL
+    /// Where mTerm 1.1.72 and earlier kept the key; read once to migrate it.
+    var legacy: RemoteKeyStorage? = LegacyKeychainKeyStore()
+
+    static var defaultFileURL: URL {
+        let applicationSupport = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        return applicationSupport
+            .appendingPathComponent("mTerm", isDirectory: true)
+            .appendingPathComponent("remote", isDirectory: true)
+            .appendingPathComponent("pairing-key")
+    }
+
+    func load() -> Data? {
+        if let key = try? Data(contentsOf: fileURL) { return key }
+        // No file yet: migrate the Keychain copy (the last password prompt).
+        // A denied or missing one returns nil, the caller generates a fresh
+        // key and saves it here, so the Keychain is never asked again.
+        guard let key = legacy?.load() else { return nil }
+        save(key)
+        return key
+    }
+
+    @discardableResult
+    func save(_ key: Data) -> Bool {
+        do {
+            try TerminalHistoryStore.makePrivateDirectory(fileURL.deletingLastPathComponent())
+            try TerminalHistoryStore.writePrivateFile(key, to: fileURL)
+            return true
+        } catch {
+            return false
+        }
+    }
+}
+
+/// The login-Keychain item mTerm 1.1.72 and earlier stored the key in. Only
+/// read, to migrate it into `RemoteKeyStore`'s file.
+struct LegacyKeychainKeyStore: RemoteKeyStorage {
     var service = "com.mterm.remote"
     var account = "pairing-key"
 
     func load() -> Data? {
-        var query = baseQuery
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
         var result: CFTypeRef?
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess else { return nil }
         return result as? Data
     }
 
     @discardableResult
-    func save(_ key: Data) -> Bool {
-        SecItemDelete(baseQuery as CFDictionary)
-        var item = baseQuery
-        item[kSecValueData as String] = key
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
-    }
-
-    private var baseQuery: [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
-    }
+    func save(_ key: Data) -> Bool { false }
 }
 
 /// Addresses a client may use to reach this Mac, most stable first: the
