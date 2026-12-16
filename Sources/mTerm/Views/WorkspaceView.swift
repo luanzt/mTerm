@@ -799,8 +799,8 @@ private struct SessionReorderDropDelegate: DropDelegate {
     }
 }
 
-/// A session's pull request as the GitHub mark filled with the PR's state
-/// color; clicking opens it.
+/// A session's pull request as the Octocat in the PR's state color on a white
+/// disc; clicking opens it.
 private struct PullRequestBadge: View {
     let pullRequest: SessionPullRequest
 
@@ -828,9 +828,10 @@ private struct PullRequestBadge: View {
             tile: nil,
             help: "Pull request #\(pullRequest.number) (\(stateName)) — open on GitHub"
         ) { side in
-            GitHubMark()
+            GitHubOctocat()
                 .fill(color)
                 .frame(width: side, height: side)
+                .background(Circle().fill(MTermTheme.pullRequestBadgeBackground))
         }
     }
 }
@@ -1048,6 +1049,19 @@ struct GitHubMark: Shape {
 
     func path(in rect: CGRect) -> Path {
         absoluteSVGPath(Self.pathData, in: rect)
+    }
+}
+
+/// The Octocat alone: the disc of `GitHubMark` minus the mark itself. The disc
+/// is inset a hair so anti-aliasing along the mark's rim leaves no sliver.
+struct GitHubOctocat: Shape {
+    func path(in rect: CGRect) -> Path {
+        let side = min(rect.width, rect.height)
+        let inset = side * 0.02
+        let disc = Path(ellipseIn: CGRect(
+            x: rect.midX - side / 2, y: rect.midY - side / 2,
+            width: side, height: side).insetBy(dx: inset, dy: inset))
+        return disc.subtracting(GitHubMark().path(in: rect))
     }
 }
 
