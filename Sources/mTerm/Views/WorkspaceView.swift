@@ -799,8 +799,8 @@ private struct SessionReorderDropDelegate: DropDelegate {
     }
 }
 
-/// A session's pull request as GitHub's PR glyph in the state color on a white
-/// tile; clicking opens it.
+/// A session's pull request as the GitHub mark filled with the PR's state
+/// color; clicking opens it.
 private struct PullRequestBadge: View {
     let pullRequest: SessionPullRequest
 
@@ -825,14 +825,12 @@ private struct PullRequestBadge: View {
     var body: some View {
         SessionLinkBadge(
             url: pullRequest.url,
-            background: MTermTheme.pullRequestBadgeBackground,
-            border: MTermTheme.pullRequestBadgeBorder,
+            tile: nil,
             help: "Pull request #\(pullRequest.number) (\(stateName)) — open on GitHub"
         ) { side in
-            GitPullRequestGlyph()
-                .stroke(color, style: StrokeStyle(
-                    lineWidth: side * 0.6 / 9, lineCap: .round, lineJoin: .round))
-                .frame(width: side * 0.6, height: side * 0.6)
+            GitHubMark()
+                .fill(color)
+                .frame(width: side, height: side)
         }
     }
 }
@@ -845,8 +843,8 @@ private struct LinearIssueBadge: View {
     var body: some View {
         SessionLinkBadge(
             url: issue.url,
-            background: MTermTheme.linearBadgeBackground,
-            border: MTermTheme.linearBadgeBorder,
+            tile: .init(background: MTermTheme.linearBadgeBackground,
+                        border: MTermTheme.linearBadgeBorder),
             help: "\(issue.identifier) — open in Linear"
         ) { side in
             LinearLogo()
@@ -856,29 +854,38 @@ private struct LinearIssueBadge: View {
     }
 }
 
-/// A rounded-square sidebar badge: the glyph sits on a solid tile with a thin
-/// border, and the tile softens on hover. Clicking opens the link.
+/// A sidebar badge: the glyph either sits on a solid rounded-square `tile`
+/// with a thin border, or stands alone (a round mark). It softens on hover;
+/// clicking opens the link.
 private struct SessionLinkBadge<Glyph: View>: View {
+    struct Tile {
+        let background: Color
+        let border: Color
+    }
+
     @EnvironmentObject private var settings: AppSettings
     let url: URL
-    let background: Color
-    let border: Color
+    let tile: Tile?
     let help: String
     @ViewBuilder let glyph: (CGFloat) -> Glyph
     @State private var isHovering = false
 
     var body: some View {
         let side = CGFloat(settings.sidebarFontSize + 6)
-        let tile = RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: side * 0.24, style: .continuous)
         Button {
             NSWorkspace.shared.open(url)
         } label: {
             glyph(side)
                 .frame(width: side, height: side)
-                .background(tile.fill(background))
-                .overlay(tile.strokeBorder(border, lineWidth: 1))
+                .background {
+                    if let tile {
+                        shape.fill(tile.background)
+                            .overlay(shape.strokeBorder(tile.border, lineWidth: 1))
+                    }
+                }
                 .opacity(isHovering ? 0.85 : 1)
-                .contentShape(tile)
+                .contentShape(tile == nil ? AnyShape(Circle()) : AnyShape(shape))
         }
         .buttonStyle(.borderless)
         .fixedSize()
@@ -1033,23 +1040,14 @@ struct OpenAILogo: Shape {
     }
 }
 
-/// Lucide's `git-pull-request` icon (viewBox 0 0 24 24), drawn for stroking
-/// with a line width of 1/12 of the frame like the source's 2-unit stroke.
-struct GitPullRequestGlyph: Shape {
+/// GitHub's mark (Octicons `mark-github`, viewBox 0 0 16 16), normalized to
+/// absolute M/L/C/Z commands in the shared 24×24 space: a filled disc with the
+/// Octocat cut out.
+struct GitHubMark: Shape {
+    static let pathData = "M12 0 C5.37 0 0 5.37 0 12 C0 17.31 3.435 21.795 8.205 23.385 C8.805 23.49 9.03 23.13 9.03 22.815 C9.03 22.53 9.015 21.585 9.015 20.58 C6 21.135 5.22 19.845 4.98 19.17 C4.845 18.825 4.26 17.76 3.75 17.475 C3.33 17.25 2.73 16.695 3.735 16.68 C4.68 16.665 5.355 17.55 5.58 17.91 C6.66 19.725 8.385 19.215 9.075 18.9 C9.18 18.12 9.495 17.595 9.84 17.295 C7.17 16.995 4.38 15.96 4.38 11.37 C4.38 10.065 4.845 8.985 5.61 8.145 C5.49 7.845 5.07 6.615 5.73 4.965 C5.73 4.965 6.735 4.65 9.03 6.195 C9.99 5.925 11.01 5.79 12.03 5.79 C13.05 5.79 14.07 5.925 15.03 6.195 C17.325 4.635 18.33 4.965 18.33 4.965 C18.99 6.615 18.57 7.845 18.45 8.145 C19.215 8.985 19.68 10.05 19.68 11.37 C19.68 15.975 16.875 16.995 14.205 17.295 C14.64 17.67 15.015 18.39 15.015 19.515 C15.015 21.12 15 22.41 15 22.815 C15 23.13 15.225 23.505 15.825 23.385 C20.71 21.736 23.999 17.156 24 12 C24 5.37 18.63 0 12 0 Z"
+
     func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.addEllipse(in: CGRect(x: 15, y: 15, width: 6, height: 6))
-        path.addEllipse(in: CGRect(x: 3, y: 3, width: 6, height: 6))
-        path.move(to: CGPoint(x: 13, y: 6))
-        path.addLine(to: CGPoint(x: 16, y: 6))
-        path.addArc(tangent1End: CGPoint(x: 18, y: 6), tangent2End: CGPoint(x: 18, y: 8), radius: 2)
-        path.addLine(to: CGPoint(x: 18, y: 15))
-        path.move(to: CGPoint(x: 6, y: 9))
-        path.addLine(to: CGPoint(x: 6, y: 21))
-        let scale = min(rect.width, rect.height) / 24
-        return path.applying(CGAffineTransform(
-            translationX: rect.midX - 12 * scale, y: rect.midY - 12 * scale)
-            .scaledBy(x: scale, y: scale))
+        absoluteSVGPath(Self.pathData, in: rect)
     }
 }
 
