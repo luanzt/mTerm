@@ -25,14 +25,7 @@ feed, tag it, and publish a GitHub Release with the `.dmg` attached. Wraps
    list `mTerm Self-Signed` (or your `MTERM_SIGN_IDENTITY`). If missing, run
    `scripts/create-signing-cert.sh` once. Without it, `package.sh` falls back to
    ad-hoc signing and every update re-prompts for Accessibility/Full Disk/folder
-   permissions. (An ad-hoc build also leaves "Keep Terminals Running" without
-   its session helper: terminals stay in-process.)
-7. SwiftTerm must resolve to the pinned fork revision (`Package.swift` /
-   `Package.resolved`), not a local checkout: if a `Packages/SwiftTerm`
-   symlink exists (left by `swift package edit`), run
-   `swift package unedit SwiftTerm` before building.
-8. Session helper tests pass:
-   `swift test --filter 'MTermSessionHostTests|TerminalSessionHostingTests'`.
+   permissions.
 
 ## Choose the version
 
@@ -42,25 +35,6 @@ feed, tag it, and publish a GitHub Release with the `.dmg` attached. Wraps
 - Example: `v1.1.32` → increment to `v1.1.33`
 - Refuse to reuse an existing tag: `git tag -l v<version>` and
   `gh release view v<version>` must both be empty.
-
-## Verify the bundle
-
-After `./scripts/package.sh <version>` (it already fails on a signature or
-requirement mismatch), confirm the session helper shipped correctly:
-
-```bash
-HELPER="build/mTerm.app/Contents/Helpers/mTerm Sessions.app"
-test -x "$HELPER/Contents/MacOS/mterm-session-host"
-/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$HELPER/Contents/Info.plist"  # com.luanzt.mterm
-/usr/libexec/PlistBuddy -c 'Print :LSUIElement' "$HELPER/Contents/Info.plist"        # true
-codesign --verify --deep --strict build/mTerm.app
-diff <(codesign -d -r- build/mTerm.app 2>&1 | grep designated) \
-     <(codesign -d -r- "$HELPER" 2>&1 | grep designated)                            # no output
-```
-
-Stop (no tag, no release) if any check fails. Launchd start-up of the cloned
-helper, TCC attribution and Gatekeeper on the copy can only be checked by
-installing the DMG and quitting with "Keep Terminals Running" selected.
 
 ## Publish
 

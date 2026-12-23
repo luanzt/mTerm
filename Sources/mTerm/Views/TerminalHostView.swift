@@ -1,5 +1,4 @@
 import AppKit
-import MTermSessionHost
 import SwiftTerm
 import SwiftUI
 
@@ -25,18 +24,9 @@ struct TerminalHostView: NSViewRepresentable {
     /// Exact agent conversation to resume after this pane's newly started
     /// interactive shell reports its first idle prompt.
     let restorationIntent: AgentResumeDescriptor?
-    /// Launch flags, directory and Claude settings replayed with the intent.
-    var restorationLaunch: AgentLaunchContext? = nil
-    /// The v1.1.66 snapshot recorded this pane's resume as held, never typed
-    /// (`SessionSnapshot.resumeHeld`): a helper session reattached at an
-    /// idle (or unknown) shell types it at once.
-    var resumeUntypedAtQuit: Bool = false
-    /// Writes this pane's cold-restore checkpoints and supplies its seed.
-    var checkpoints: TerminalCheckpointScheduler? = nil
     /// Reports the pane's foreground command (via shell integration): the command
-    /// basename while one runs, or nil when the prompt goes idle. The second
-    /// value is an agent command's alias-expanded command line.
-    var onForeground: (String?, String?) -> Void = { _, _ in }
+    /// basename while one runs, or nil when the prompt goes idle.
+    var onForeground: (String?) -> Void = { _ in }
     /// Reports standard OSC 0/2 terminal-title updates. WorkspaceStore accepts
     /// them only while Claude, Codex, or OMP is the pane's foreground command.
     var onTitleChange: (String) -> Void = { _ in }
@@ -63,8 +53,6 @@ struct TerminalHostView: NSViewRepresentable {
     var onClaudeSessionIdentity: (UUID) -> Void = { _ in }
     /// Reports the session file OMP is writing whenever its run state changes.
     var onOMPSessionFile: (String) -> Void = { _ in }
-    /// Reports Claude's live effort level / permission mode from its hooks.
-    var onClaudeSettings: (ClaudeIntegration.SettingsReport) -> Void = { _ in }
     /// Selects the owning pane when the user clicks its AppKit-backed terminal
     /// view or Finder drops files on it. Clicks are routed from `mouseDown`
     /// because a SwiftUI tap gesture can miss a click that AppKit still turns
@@ -74,22 +62,12 @@ struct TerminalHostView: NSViewRepresentable {
     var onProcessStarted: (pid_t) -> Void = { _ in }
     /// Cleans up any remaining process in this terminal's Unix session.
     var onProcessTeardown: () -> Void = {}
-    /// Hosts the pane's shell in the session helper (or reattaches the one
-    /// that kept running there); nil keeps every shell in-process.
-    var hosting: TerminalSessionHosting? = nil
-    /// Reports the foreground command of a session taken over live from the
-    /// session helper, in place of the first idle marker a new shell sends.
-    var onReattached: (String?) -> Void = { _ in }
 
     /// Foreground commands whose TUI owns the normal-buffer transcript.
     static let agentCommands: Set<String> = ["claude", "codex", "omp"]
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(
-            restorationIntent: restorationIntent,
-            restorationLaunch: restorationLaunch,
-            resumeUntypedAtQuit: resumeUntypedAtQuit,
-            isVisible: isVisible)
+        Coordinator(restorationIntent: restorationIntent)
     }
 
     func makeNSView(context: Context) -> LocalProcessTerminalView {
@@ -121,13 +99,6 @@ struct TerminalHostView: NSViewRepresentable {
                 remoteControl.unregister(terminal, for: id)
             }
         }
-        context.coordinator.checkpoints = checkpoints
-        if let checkpoints {
-            checkpoints.register(terminal, for: session.id)
-            terminal.onOutputActivity = { [weak checkpoints, id = session.id] in
-                MainActor.assumeIsolated { checkpoints?.noteOutput(id) }
-            }
-        }
         context.coordinator.appliedFontName = fontName
         context.coordinator.appliedFontSize = fontSize
         context.coordinator.appliedThemeID = themeID
@@ -140,13 +111,8 @@ struct TerminalHostView: NSViewRepresentable {
         context.coordinator.onRestorationLaunched = onRestorationLaunched
         context.coordinator.onClaudeSessionIdentity = onClaudeSessionIdentity
         context.coordinator.onOMPSessionFile = onOMPSessionFile
-        context.coordinator.onClaudeSettings = onClaudeSettings
         context.coordinator.onSelect = onSelect
         context.coordinator.onProcessTeardown = onProcessTeardown
-        context.coordinator.onClaudeAttention = onClaudeAttention
-        context.coordinator.onCodexAttention = onCodexAttention
-        context.coordinator.onReattached = onReattached
-        context.coordinator.hosting = hosting
         terminal.onFileDrop = { [weak coordinator = context.coordinator, weak terminal] urls in
             DispatchQueue.main.async {
                 guard let coordinator, let terminal else { return }
@@ -214,8 +180,45 @@ struct TerminalHostView: NSViewRepresentable {
 
         // Listen for the shell-integration marker (OSC 633). SwiftTerm checks
         // registered handlers before its built-in OSC switch, so this needs no
-        // fork change.
-        context.coordinator.installShellIntegrationHandler(on: terminal, report: onForeground)
+        // fork change. The handler runs off SwiftTerm's feed, so hop to main.
+        let report = onForeground
+        terminal.getTerminal().registerOscHandler(code: ShellIntegration.oscCode) { payload in
+            switch ShellIntegration.parse(payload) {
+            case .run(let command):
+                context.coordinator.isClaudeResponseExpected = false
+                context.coordinator.lastOMPTerminalTitleUpdate = nil
+                if Self.agentCommands.contains(command) {
+                    context.coordinator.agentActivationUptime = ProcessInfo.processInfo.systemUptime
+                } else {
+                    context.coordinator.agentActivationUptime = nil
+                }
+                context.coordinator.foregroundCommand = command
+                DispatchQueue.main.async {
+                    // Rewrap normal-buffer output while a foreground program owns
+                    // the pane (e.g. Metro/yarn logs) so shrinking then widening
+                    // does not leave lines clipped. The shell prompt keeps reflow
+                    // off (`.idle`) so powerlevel10k does not duplicate its prompt
+                    // on resize; alt-screen TUIs are unaffected because their
+                    // buffer has no scrollback (reflow stays disabled there).
+                    context.coordinator.terminal?.getTerminal().reflowOnResize = true
+                    report(command)
+                }
+            case .idle:
+                context.coordinator.foregroundCommand = nil
+                context.coordinator.lastOMPTerminalTitleUpdate = nil
+                context.coordinator.agentActivationUptime = nil
+                context.coordinator.isClaudeResponseExpected = false
+                DispatchQueue.main.async {
+                    context.coordinator.terminal?.getTerminal().reflowOnResize = false
+                    report(nil)
+                    guard let input = context.coordinator.restoreCommandCoordinator
+                        .takeCommandOnFirstShellIdle() else { return }
+                    context.coordinator.onRestorationLaunched()
+                    context.coordinator.terminal?.send(input)
+                }
+            case nil:               break
+            }
+        }
         let reportAttention = onClaudeAttention
         let reportClaudeTurnStarted = onAgentInputSubmitted
         let reportClaudeTurnCompleted = onAgentTurnCompleted
@@ -226,13 +229,6 @@ struct TerminalHostView: NSViewRepresentable {
             ) {
                 DispatchQueue.main.async {
                     context.coordinator.onClaudeSessionIdentity(sessionID)
-                }
-            } else if let settings = ClaudeIntegration.settingsReport(
-                from: payload,
-                foregroundCommand: context.coordinator.foregroundCommand
-            ) {
-                DispatchQueue.main.async {
-                    context.coordinator.onClaudeSettings(settings)
                 }
             } else if let kind = ClaudeIntegration.parse(payload) {
                 DispatchQueue.main.async {
@@ -274,11 +270,7 @@ struct TerminalHostView: NSViewRepresentable {
         // and the terminal blank.
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
         let arguments = ["-l"]
-        // A restored agent resumes in the directory it was launched from.
-        let directory = TerminalSessionRestoration.launchDirectory(
-            paneDirectory: session.workingDirectory,
-            launch: restorationIntent == nil ? nil : restorationLaunch)
-        let sessionID = session.id
+        let directory = session.workingDirectory
         // Start from the app's environment, replace any inherited terminal
         // identity with mTerm's, and advertise true-color + OSC 8 hyperlink
         // support. This lets capable CLIs render compact clickable labels instead
@@ -291,52 +283,19 @@ struct TerminalHostView: NSViewRepresentable {
         // Inject the zsh shell-integration ZDOTDIR (no-op for non-zsh shells) so
         // the pane reports its foreground command.
         let environment = ShellIntegration.childEnvironment(shell: shell, base: base)
-        let launch = TerminalShellLaunch(
-            executable: shell,
-            arguments: arguments,
-            environment: environment,
-            currentDirectory: directory)
-        // A reattached session whose state the helper does not know (the app
-        // crashed instead of detaching) is assumed to still run its agent.
-        let reattachedForeground = restorationIntent?.command
-        context.coordinator.startShell = { [weak checkpoints = self.checkpoints,
-                                            weak hosting = self.hosting,
-                                            weak coordinator = context.coordinator] term in
-            // Cold restore: replay the saved normal buffer and a separator
-            // before the shell exists. The view already has its real frame, so
-            // the seed wraps at the pane's grid and the PTY is born at that
-            // grid afterwards; nothing is resized.
-            let feedSeed = {
-                let seed = MainActor.assumeIsolated { checkpoints?.takeSeed(for: sessionID) }
-                if let seed {
-                    term.feed(byteArray: TerminalRestoreSeed.bytes(
-                        checkpoint: seed.ansi,
-                        restoredAt: Date())[...])
-                }
-            }
-            let startInProcess = {
-                term.startProcess(executable: launch.executable,
-                                  args: launch.arguments,
-                                  environment: launch.environment,
-                                  currentDirectory: launch.currentDirectory)
-                onProcessStarted(term.process.shellPid)
-            }
-            guard let hosting, let coordinator,
-                  let view = term as? FileDroppableTerminalView else {
-                feedSeed()
-                startInProcess()
-                return
-            }
-            MainActor.assumeIsolated {
-                coordinator.startHostedShell(
-                    hosting: hosting,
-                    view: view,
-                    launch: launch,
-                    reattachedForeground: reattachedForeground,
-                    feedSeed: feedSeed,
-                    startInProcess: startInProcess,
-                    onProcessStarted: onProcessStarted)
-            }
+        context.coordinator.startShell = { term in
+            var isDirectory: ObjCBool = false
+            let directoryExists = FileManager.default.fileExists(
+                atPath: directory,
+                isDirectory: &isDirectory)
+            let launchDirectory = directoryExists && isDirectory.boolValue
+                ? directory
+                : FileManager.default.homeDirectoryForCurrentUser.path
+            term.startProcess(executable: shell,
+                              args: arguments,
+                              environment: environment,
+                              currentDirectory: launchDirectory)
+            onProcessStarted(term.process.shellPid)
         }
 
         terminal.postsFrameChangedNotifications = true
@@ -368,13 +327,8 @@ struct TerminalHostView: NSViewRepresentable {
         context.coordinator.onRestorationLaunched = onRestorationLaunched
         context.coordinator.onClaudeSessionIdentity = onClaudeSessionIdentity
         context.coordinator.onOMPSessionFile = onOMPSessionFile
-        context.coordinator.onClaudeSettings = onClaudeSettings
         context.coordinator.onSelect = onSelect
         context.coordinator.onProcessTeardown = onProcessTeardown
-        context.coordinator.onClaudeAttention = onClaudeAttention
-        context.coordinator.onCodexAttention = onCodexAttention
-        context.coordinator.onReattached = onReattached
-        context.coordinator.paneVisibilityDidChange(isVisible)
         if context.coordinator.appliedFontName != fontName
             || context.coordinator.appliedFontSize != fontSize {
             nsView.font = terminalFont
@@ -418,13 +372,9 @@ struct TerminalHostView: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ nsView: LocalProcessTerminalView, coordinator: Coordinator) {
-        coordinator.isDismantled = true
         coordinator.cancelPendingTitleUpdate()
         nsView.processDelegate = nil
         coordinator.unregisterRemote()
-        MainActor.assumeIsolated {
-            coordinator.checkpoints?.unregister(coordinator.sessionID)
-        }
         MainActor.assumeIsolated {
             coordinator.dictation?.unregister(coordinator, for: coordinator.sessionID)
         }
@@ -441,21 +391,8 @@ struct TerminalHostView: NSViewRepresentable {
             coordinator.keyDownMonitor = nil
         }
         if coordinator.didStartProcess {
-            let keepsRunning = MainActor.assumeIsolated {
-                coordinator.hosting?.isKeptRunningOnQuit(coordinator.sessionID) == true
-            }
-            if keepsRunning {
-                // A helper session this quit keeps (its detach may not have
-                // run before the quit's time cap): drop the descriptor, never
-                // signal the shell the helper owns.
-                nsView.releaseProcess()
-            } else {
-                coordinator.onProcessTeardown()
-                MainActor.assumeIsolated {
-                    coordinator.hosting?.paneWasDismantled(coordinator.sessionID)
-                }
-                nsView.terminate()
-            }
+            coordinator.onProcessTeardown()
+            nsView.terminate()
         }
     }
 
@@ -487,294 +424,17 @@ struct TerminalHostView: NSViewRepresentable {
         var onRestorationLaunched: () -> Void = {}
         var onClaudeSessionIdentity: (UUID) -> Void = { _ in }
         var onOMPSessionFile: (String) -> Void = { _ in }
-        var onClaudeSettings: (ClaudeIntegration.SettingsReport) -> Void = { _ in }
-        weak var checkpoints: TerminalCheckpointScheduler?
-        private var isVisible: Bool
         var onSelect: () -> Void = {}
         var onProcessTeardown: () -> Void = {}
-        var onClaudeAttention: (ClaudeIntegration.AttentionKind) -> Void = { _ in }
-        var onCodexAttention: () -> Void = {}
-        var onReattached: (String?) -> Void = { _ in }
-        weak var hosting: TerminalSessionHosting?
-        /// Set by `dismantleNSView`; an asynchronous shell start that lands
-        /// afterwards must not leave a process behind.
-        var isDismantled = false
-        private var didHandleExit = false
         private var pendingTitleUpdate: DispatchWorkItem?
         /// OMP animates its working separator every 80 ms. Keep the last parsed
         /// semantic update so spinner-frame-only title changes never redraw SwiftUI.
         var lastOMPTerminalTitleUpdate: OMPIntegration.TerminalTitleUpdate?
 
-        /// The previous run quit before this pane's resume was typed
-        /// (`SessionSnapshot.resumeHeld`, written only by v1.1.66).
-        let resumeUntypedAtQuit: Bool
-
-        init(
-            restorationIntent: AgentResumeDescriptor?,
-            restorationLaunch: AgentLaunchContext? = nil,
-            resumeUntypedAtQuit: Bool = false,
-            isVisible: Bool = true
-        ) {
+        init(restorationIntent: AgentResumeDescriptor?) {
             restoreCommandCoordinator = TerminalRestoreCommandCoordinator(
-                intent: restorationIntent,
-                launch: restorationLaunch)
-            self.resumeUntypedAtQuit = resumeUntypedAtQuit
-            self.isVisible = isVisible
+                intent: restorationIntent)
             super.init()
-        }
-
-        /// Registers the OSC 633 shell-integration handler on `terminal`.
-        /// `report` receives the foreground command (nil when idle) and an
-        /// agent's alias-expanded command line.
-        func installShellIntegrationHandler(
-            on terminal: LocalProcessTerminalView,
-            report: @escaping (String?, String?) -> Void
-        ) {
-            terminal.getTerminal().registerOscHandler(code: ShellIntegration.oscCode) { [weak self] payload in
-                guard let self, let event = ShellIntegration.parse(payload) else { return }
-                handleShellIntegration(event, report: report)
-            }
-        }
-
-        /// Runs off SwiftTerm's feed; work that touches SwiftUI or the store
-        /// hops to main. Checkpoint triggers run in feed order (directly when
-        /// the feed is on main), so an idle marker and an agent `run` marker
-        /// parsed in one batch still freeze the pane.
-        private func handleShellIntegration(
-            _ event: ShellIntegration.Event,
-            report: @escaping (String?, String?) -> Void
-        ) {
-            switch event {
-            case .run(let command, let commandLine):
-                isClaudeResponseExpected = false
-                lastOMPTerminalTitleUpdate = nil
-                let isAgent = TerminalHostView.agentCommands.contains(command)
-                if isAgent {
-                    agentActivationUptime = ProcessInfo.processInfo.systemUptime
-                    // Freeze the cold-restore checkpoint at the shell history
-                    // before the agent: it replays its own transcript on resume.
-                    // SwiftTerm feeds on the main queue, so this captures before
-                    // the agent's first output is parsed.
-                    checkpointBeforeAgent()
-                } else {
-                    agentActivationUptime = nil
-                }
-                foregroundCommand = command
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    // Rewrap normal-buffer output while a foreground program owns
-                    // the pane (e.g. Metro/yarn logs) so shrinking then widening
-                    // does not leave lines clipped. The shell prompt keeps reflow
-                    // off (`.idle`) so powerlevel10k does not duplicate its prompt
-                    // on resize; alt-screen TUIs are unaffected because their
-                    // buffer has no scrollback (reflow stays disabled there).
-                    terminal?.getTerminal().reflowOnResize = true
-                    report(command, isAgent ? commandLine : nil)
-                }
-            case .idle(let workingDirectory):
-                foregroundCommand = nil
-                lastOMPTerminalTitleUpdate = nil
-                agentActivationUptime = nil
-                isClaudeResponseExpected = false
-                checkpointShellIdle()
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    terminal?.getTerminal().reflowOnResize = false
-                    // mTerm's own prompt marker carries $PWD, so the pane
-                    // folder follows the shell without relying on OSC 7.
-                    if let workingDirectory {
-                        onWorkingDirectoryChange(workingDirectory)
-                    }
-                    report(nil, nil)
-                    sendRestoreInput(restoreCommandCoordinator.shellDidBecomeIdle())
-                }
-            }
-        }
-
-        /// Types a restore command, after moving the store's restore phase.
-        func sendRestoreInput(_ input: [UInt8]?) {
-            guard let input, let terminal else { return }
-            onRestorationLaunched()
-            terminal.send(input)
-        }
-
-        /// A reattached PTY kept its helper-side grid while hidden. Release
-        /// the pin after the layout pass gave the pane its visible frame, so
-        /// the PTY is resized once, to that frame.
-        func paneVisibilityDidChange(_ visible: Bool) {
-            guard visible != isVisible else { return }
-            isVisible = visible
-            guard visible else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
-                guard let self, self.isVisible,
-                      let view = self.terminal as? FileDroppableTerminalView,
-                      view.reattachedGrid != nil else { return }
-                MainActor.assumeIsolated { self.hosting?.paneBecameVisible(view) }
-            }
-        }
-
-        /// Starts the pane's shell through the session helper when it is in
-        /// use: reattach a session that kept running, or have the helper fork
-        /// a new one, falling back to an in-process PTY on any failure.
-        @MainActor
-        func startHostedShell(
-            hosting: TerminalSessionHosting,
-            view: FileDroppableTerminalView,
-            launch: TerminalShellLaunch,
-            reattachedForeground: String?,
-            feedSeed: @escaping () -> Void,
-            startInProcess: @escaping () -> Void,
-            onProcessStarted: @escaping (pid_t) -> Void
-        ) {
-            let id = sessionID
-            Task { @MainActor [weak self] in
-                let route = await hosting.route(for: id)
-                guard let self else { return }
-                // A quit that keeps helper sessions started meanwhile: start
-                // nothing it would then have to kill.
-                guard !isDismantled, !hosting.isQuitKeepingSessions else {
-                    hosting.paneWasDismantled(id)
-                    return
-                }
-                let foreground = { [weak self] in self?.foregroundCommand }
-                let onExit: () -> Void = { [weak self] in self?.handleShellExit() }
-                switch route {
-                case .attach(let info):
-                    do {
-                        let metadata = try await hosting.attach(
-                            id, info: info, into: view,
-                            foregroundCommand: foreground, onExit: onExit)
-                        guard !isDismantled else {
-                            // The view was closed mid-attach: it still
-                            // adopted the PTY, so close its descriptor too.
-                            view.releaseProcess()
-                            hosting.paneWasDismantled(id)
-                            return
-                        }
-                        guard !hosting.isQuitKeepingSessions else { return }
-                        onProcessStarted(info.pid)
-                        didReattach(metadata, assumedForeground: reattachedForeground)
-                        // Shown while the attach was in flight: the one
-                        // resize, now that reflow and the foreground
-                        // command reflect the reattached session.
-                        if isVisible { hosting.paneBecameVisible(view) }
-                    } catch {
-                        guard !isDismantled, !hosting.isQuitKeepingSessions else { return }
-                        feedSeed()
-                        startInProcess()
-                    }
-                case .spawn:
-                    feedSeed()
-                    do {
-                        let pid = try await hosting.spawn(
-                            id, launch: launch, in: view,
-                            foregroundCommand: foreground, onExit: onExit)
-                        guard !isDismantled else {
-                            view.releaseProcess()
-                            hosting.paneWasDismantled(id)
-                            return
-                        }
-                        guard !hosting.isQuitKeepingSessions else { return }
-                        onProcessStarted(pid)
-                    } catch {
-                        guard !isDismantled, !hosting.isQuitKeepingSessions else { return }
-                        startInProcess()
-                    }
-                case .local:
-                    feedSeed()
-                    startInProcess()
-                }
-            }
-        }
-
-        /// Applies what the helper recorded while no app held the session:
-        /// the foreground command (agent detection, restore state), the
-        /// directory, the agent title and attention that arrived meanwhile.
-        /// Nothing is typed when the agent never stopped. A resume a v1.1.66
-        /// run quit without typing (its pane was hidden) is typed now, unless
-        /// the helper reports the agent running.
-        @MainActor
-        func didReattach(_ metadata: DetachedMetadata, assumedForeground: String?) {
-            let command: String?
-            switch metadata.shellState {
-            case .running(let running): command = running
-            case .idle: command = nil
-            // Unknown (the app crashed while attached): an untyped resume
-            // never started its agent, otherwise assume the recorded agent
-            // still runs.
-            case nil: command = resumeUntypedAtQuit ? nil : assumedForeground
-            }
-            let isAgent = command.map(TerminalHostView.agentCommands.contains) ?? false
-            let typesUntypedResume = resumeUntypedAtQuit && !isAgent
-            if !typesUntypedResume {
-                restoreCommandCoordinator.discard()
-            }
-            foregroundCommand = command
-            agentActivationUptime = nil
-            terminal?.getTerminal().reflowOnResize = command != nil
-            checkpoints?.paneDidReattach(sessionID, agentRunning: isAgent)
-            onReattached(command)
-            if typesUntypedResume,
-               let input = restoreCommandCoordinator.reattachedUntyped(isShellIdle: command == nil) {
-                // Next turn: after the caller's reattach resize of a visible pane.
-                DispatchQueue.main.async { [weak self] in
-                    self?.sendRestoreInput(input)
-                }
-            }
-            if let directory = metadata.currentDirectory {
-                onWorkingDirectoryChange(directory)
-            }
-            if isAgent, let title = metadata.title {
-                onTerminalTitle(title)
-            }
-            if metadata.notifyWhileDetached, let payload = metadata.lastNotifyPayload,
-               let kind = ClaudeIntegration.parse(Array(payload.utf8)[...]) {
-                isClaudeResponseExpected = kind.expectsUserResponse
-                onClaudeAttention(kind)
-            }
-            if metadata.osc9WhileDetached, let payload = metadata.lastOSC9Payload,
-               CodexIntegration.shouldReportAttention(Array(payload.utf8)[...], foregroundCommand: command) {
-                onCodexAttention()
-            }
-        }
-
-        /// The shell ended: reported by the adopted process (nil exit code)
-        /// and, for a helper-hosted shell, by the helper's `exited` event.
-        func handleShellExit() {
-            guard !didHandleExit else { return }
-            didHandleExit = true
-            let id = sessionID
-            DispatchQueue.main.async { [weak self] in
-                MainActor.assumeIsolated {
-                    self?.checkpoints?.shellDidExit(id)
-                    self?.hosting?.sessionDidExit(id)
-                }
-            }
-            onProcessTeardown()
-        }
-
-        /// Called synchronously from the OSC 633 `run` handler of an agent.
-        func checkpointBeforeAgent() {
-            let id = sessionID
-            onMain { $0.checkpoints?.agentDidLaunch(id) }
-        }
-
-        /// Called synchronously from the OSC 633 `idle` handler, so the idle
-        /// and a following agent `run` reach the scheduler in feed order.
-        func checkpointShellIdle() {
-            let id = sessionID
-            onMain { $0.checkpoints?.shellDidBecomeIdle(id) }
-        }
-
-        private func onMain(_ work: @escaping @MainActor (Coordinator) -> Void) {
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { work(self) }
-            } else {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    MainActor.assumeIsolated { work(self) }
-                }
-            }
         }
 
         func startShellIfReady(_ terminal: LocalProcessTerminalView) {
@@ -928,7 +588,7 @@ struct TerminalHostView: NSViewRepresentable {
             source: TerminalView,
             exitCode: Int32?
         ) {
-            handleShellExit()
+            onProcessTeardown()
         }
 
         func cancelPendingTitleUpdate() {
@@ -1043,11 +703,7 @@ final class FileDroppableTerminalView: LocalProcessTerminalView {
     var onMouseDown: () -> Void = {}
     /// Receives every PTY output chunk after the local emulator consumed it,
     /// so a snapshot taken between chunks never misses or repeats bytes.
-    /// Owned by `RemoteControl`.
     var onOutput: (ArraySlice<UInt8>) -> Void = { _ in }
-    /// Marks the pane dirty for cold-restore checkpoints. Independent of
-    /// `onOutput`, which has a single owner.
-    var onOutputActivity: () -> Void = {}
     /// Called before local keyboard/mouse input reaches a remote-pinned grid.
     var onLocalInteraction: () -> Void = {}
     /// Called whenever the emulator's columns or rows change, from any cause
@@ -1072,22 +728,6 @@ final class FileDroppableTerminalView: LocalProcessTerminalView {
         }
     }
 
-    /// The grid of a PTY taken over from the session helper. Set before the
-    /// process is adopted and held until the pane is shown, so attaching a
-    /// hidden session never resizes its PTY (no SIGWINCH, no agent replay).
-    /// A remote pin takes precedence while both are set.
-    var reattachedGrid: TerminalGridSize? {
-        didSet {
-            guard reattachedGrid != oldValue else { return }
-            clipHostIfPinned()
-            setFrameSize(requestedSize)
-        }
-    }
-
-    private var effectivePin: TerminalGridSize? {
-        pinnedGrid.map { TerminalGridSize(columns: $0.columns, rows: $0.rows) } ?? reattachedGrid
-    }
-
     override init(frame: CGRect) {
         super.init(frame: frame)
         requestedSize = frame.size
@@ -1105,7 +745,7 @@ final class FileDroppableTerminalView: LocalProcessTerminalView {
     override func setFrameSize(_ newSize: NSSize) {
         requestedSize = newSize
         defer { reportGridChangeIfNeeded() }
-        guard let pinnedGrid = effectivePin, let metrics = cellMetrics else {
+        guard let pinnedGrid, let metrics = cellMetrics else {
             super.setFrameSize(newSize)
             return
         }
@@ -1123,7 +763,7 @@ final class FileDroppableTerminalView: LocalProcessTerminalView {
     /// A font change alters the cell size: re-derive a pinned frame, and
     /// report the grid SwiftTerm recomputed for an unpinned one.
     func cellSizeDidChange() {
-        if effectivePin != nil {
+        if pinnedGrid != nil {
             setFrameSize(requestedSize)
         } else {
             reportGridChangeIfNeeded()
@@ -1148,7 +788,7 @@ final class FileDroppableTerminalView: LocalProcessTerminalView {
     /// A pinned grid can exceed the pane; SwiftUI shape clipping does not
     /// reliably clip AppKit-backed views, so clip at the host view.
     private func clipHostIfPinned() {
-        guard effectivePin != nil, let superview else { return }
+        guard pinnedGrid != nil, let superview else { return }
         superview.wantsLayer = true
         superview.layer?.masksToBounds = true
     }
@@ -1179,7 +819,6 @@ final class FileDroppableTerminalView: LocalProcessTerminalView {
     override func dataReceived(slice: ArraySlice<UInt8>) {
         super.dataReceived(slice: slice)
         onOutput(slice)
-        onOutputActivity()
     }
 
     override func showCursor(source: Terminal) {
@@ -1249,14 +888,6 @@ final class FileDroppableTerminalView: LocalProcessTerminalView {
             options: [.urlReadingFileURLsOnly: true]
         ) as? [NSURL]
         return objects?.map { $0 as URL }.filter(\.isFileURL) ?? []
-    }
-}
-
-extension FileDroppableTerminalView: TerminalCheckpointSource {
-    var defersCheckpoint: Bool { getTerminal().synchronizedOutputActive }
-
-    func captureCheckpoint(maxLines: Int) -> TerminalCheckpointCapture? {
-        RemoteScreenSnapshot.captureCheckpoint(getTerminal(), maxLines: maxLines)
     }
 }
 
@@ -1437,29 +1068,5 @@ private extension SwiftTerm.Color {
             red: UInt16((hex >> 16) & 0xFF) * 257,
             green: UInt16((hex >> 8) & 0xFF) * 257,
             blue: UInt16(hex & 0xFF) * 257)
-    }
-}
-
-private struct TerminalSessionHostingKey: EnvironmentKey {
-    static let defaultValue: TerminalSessionHosting? = nil
-}
-
-private struct TerminalCheckpointsKey: EnvironmentKey {
-    static let defaultValue: TerminalCheckpointScheduler? = nil
-}
-
-extension EnvironmentValues {
-    /// Cold-restore checkpoint scheduler; nil when scrollback is not persisted
-    /// (tests, previews). A plain reference, never observed.
-    var terminalCheckpoints: TerminalCheckpointScheduler? {
-        get { self[TerminalCheckpointsKey.self] }
-        set { self[TerminalCheckpointsKey.self] = newValue }
-    }
-
-    /// Session helper hosting; nil keeps every shell in-process (tests,
-    /// previews). A plain reference, never observed.
-    var terminalSessionHosting: TerminalSessionHosting? {
-        get { self[TerminalSessionHostingKey.self] }
-        set { self[TerminalSessionHostingKey.self] = newValue }
     }
 }

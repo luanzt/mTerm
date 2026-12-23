@@ -24,7 +24,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/luanzt/SwiftTerm.git",
       "state" : {
-        "revision" : "2e6e67d3aad895fcb6988dc4cfb30b41ea90cad6"
+        "revision" : "111c89d6c83a6338908d6287c0d31cc2f390e900"
       }
     }
   ],

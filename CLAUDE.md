@@ -75,143 +75,17 @@ Notification click-through must unhide the application before fronting the main
 window and selecting the originating session.
 
 `⌘Q` has deliberately different semantics. `applicationShouldTerminate` applies
-a `TerminationPlan`: the persisted `QuitBehavior`, except that a Sparkle update
-relaunch (`UpdateReminderPolicy.updaterWillRelaunchApplication`) always
-restores (with `.keepRunning` its sessions simply survive). With
-`.restorePanes` and `.keepRunning` it first writes every pane's final
-scrollback checkpoint (when scrollback saving is on), stops the checkpoint
-scheduler, and synchronously flushes the durable workspace snapshot;
-`.startClean` cancels pending writes and removes that snapshot and all saved
-scrollback so the next launch starts with one ungrouped shell. Clean quit
-preserves workspace folders and app settings. Then event monitors are removed,
-helper-hosted sessions are handled (below), `TerminalProcessRegistry
-.terminateAll(force: true)` runs, and both hosting views are dismantled. Final
-checkpoints must run before `terminateAll` and before the views are dismantled.
-Do not route quit through session-close mutations or make process cleanup
-conditional: outside `.keepRunning`, quitting must release shells, Node,
-Claude, Codex, and other processes still owned by mTerm's terminal Unix
-sessions, helper-hosted ones included (the registry tracks those too).
-
-#### Keep Terminals Running (session helper, Tier A)
-
-The only detached-PTY mechanism is the session helper (`MTermSessionHost`
-library + `mterm-session-host` executable, shipped as
-`mTerm.app/Contents/Helpers/mTerm Sessions.app`). It is used only for shells
-started while `QuitBehavior.keepRunning` ("Keep Terminals Running") is
-selected; the setting affects shells started afterwards, and in-process
-shells never move. `TerminalSessionHosting` (Store/TerminalSessionHosting.swift,
-`@MainActor`) owns the connection, is the single reader of
-`SessionHostClient.events`, and maps session IDs to panes:
-
-- Launch: `SessionHostLauncher.connectOrLaunch()` runs lazily before the first
-  shell starts. The launcher clones the helper bundle (APFS clone) to
-  `~/Library/Application Support/mTerm/session-host/<cdhash>/app.noindex/`,
-  validates it against the running app's designated requirement, and starts it
-  as a non-persistent launchd job; a `swift build` binary uses the executable
-  next to it (development mode). Socket, token and pid file live in that 0700
-  `session-host` directory (socket `host-v1.sock`, 0600; a short `/tmp`
-  fallback for long paths), authenticated by token + peer uid on the helper's
-  side; the client refuses a socket directory that is not a 0700,
-  non-symlinked directory it owns, or a listener running as another user.
-  Snapshots drop their oldest history to fit one frame
-  (`SessionHostProtocol.maxSnapshotBytes`), and an oversized frame is refused
-  before it is sent instead of costing the connection. Ad-hoc builds,
-  launchd failures and crash loops (5 per 60 s) fall back to in-process PTYs
-  with one non-modal notice per run (`SessionHostNoticeBanner`).
-- Spawn: `TerminalHostView`'s start path asks `route(for:)`; the helper forks
-  the exact executable/args/env/cwd of the in-process path at the view's grid
-  and pixel size (after the cold seed), and the view adopts the passed master
-  fd (`LocalProcessTerminalView.adoptProcess`). Sizing, input, OMP's
-  `tcgetpgrp` lookup and the iPad tee all work on that fd unchanged.
-- Quit with `.keepRunning`: helper-backed sessions are untracked in the
-  registry first, then each pane `releaseProcess`es (data already read reaches
-  the view), captures a `.full` live snapshot and `detach`es with its
-  foreground state; `applicationShouldTerminate` returns `.terminateLater` for
-  at most 3 s. A session whose detach does not complete still survives: the
-  helper keeps it when the connection drops and rebuilds its screen from the
-  last Tier B checkpoint (also what happens on an app crash). Once the quit
-  began, a spawn or attach that lands is not adopted (the helper keeps it),
-  nothing new starts, and a pane torn down by the 3 s cap releases its
-  descriptor instead of signalling the shell. In-process
-  shells are terminated as usual. "Quit and Close All Terminals" (⌥⌘Q, shown
-  only with `.keepRunning`) and the other quit settings `kill` + `forget`
-  every helper session instead; so do closing a session, removing a workspace
-  and iPad `terminate`.
-- Next launch: `start(knownSessionIDs:)` lists the helper's sessions even with
-  the setting off (survivors are never stranded); live sessions the workspace
-  names are reattached, dead ones forgotten (cold restore), unnamed live ones
-  killed unless the snapshot was unreadable. A reattaching pane pins its grid
-  to the PTY's (`FileDroppableTerminalView.reattachedGrid`) *before* adopting
-  the fd; `attach` itself never unpins, so attaching never resizes a PTY (no
-  SIGWINCH, no agent replay). A hidden pane keeps the pin until it is shown; a
-  pane visible at attach time is unpinned by the coordinator right after
-  `didReattach`, so its one resize already has the reattached foreground
-  command and reflow in place. It feeds the helper's snapshot, skips the
-  cold seed and the resume command (`reportReattached` marks the restore
-  acknowledged), and applies `DetachedMetadata`: foreground command (agent
-  detection; unknown after a crash = the recorded agent), cwd, agent title and
-  Claude/Codex attention that arrived meanwhile. Exception: a v1.1.66
-  snapshot whose resume was still held, never typed, when mTerm quit
-  (`SessionSnapshot.resumeHeld`, see below) and whose helper shell is idle or
-  unknown stays `.pending` with its descriptor; the pane types it at once.
-  A pane closed while its spawn or attach was in flight `releaseProcess`es the
-  PTY it adopted before the helper session is killed.
-- Exit: an adopted process reports `processTerminated` with a nil exit code;
-  the helper's `exited` event runs the same idempotent pane handling, then the
-  helper record is forgotten.
-- Reboot/logout ends the helper; the next launch cold-restores (below).
-
-Not covered by host-side tests: the launchd bootstrap of the cloned bundle,
-TCC attribution to the helper, Local Network, Gatekeeper on the copy, and a
-Sparkle update replacing the app while the helper runs.
-
-#### Cold scrollback restore
-
-Each pane's normal buffer (scrollback tail + screen, with SGR) is saved by
-`TerminalCheckpointScheduler` into `TerminalHistoryStore`:
-`~/Library/Application Support/mTerm/terminal-history/<session-uuid>/`
-`checkpoint.ansi` + `meta.json` (`endedAt` is `null` while restorable).
-Directories are 0700, files 0600 (temp file + rename, modes set explicitly),
-the root is excluded from backup, and the session helper's crash recovery reads
-the same layout. Every snapshot comes from one writer,
-`TerminalScreenSerializer` (MTermSessionHost): `.remoteMirror` for the iPad
-`screen` frame (bytes unchanged), `.full` for helper attach/detach (adds mouse
-mode + encoding, focus reporting, origin/autowrap/insert/keypad, cursor
-visibility, styled history under an alternate screen), and `checkpoint`, which
-never writes the cursor, modes or alternate screen, trims trailing blank rows
-so the fresh shell starts below the last content row, caps lines at the
-scrollback setting, and keeps normal-buffer colors while the alternate screen
-is active.
-
-Triggers: OSC 633 `idle` (after a 0.25 s prompt settle), app hide/resign
-active, a dirty-gated timer (2 s quiet, at most every 30 s while streaming,
-and never sooner than 30 s after the pane's previous checkpoint, so bursty
-output costs at most two periodic writes a minute; the timer exists only while
-a pane is dirty), a final pass at quit, and a shell that exits on its own. A
-capture whose bytes equal the last checkpoint written (SHA-256) is not written
-again. The dirty flag comes from
-`FileDroppableTerminalView.onOutputActivity`, a hook independent of
-`onOutput` (owned by `RemoteControl`). An agent `run` marker takes one
-synchronous `preAgent` checkpoint and freezes the pane until the shell is idle
-again, because Claude/Codex/OMP replay their own transcript on resume and clear
-scrollback on SIGWINCH. Both the `idle` and the `run` marker reach the
-scheduler synchronously from the OSC handler (`checkpointShellIdle` /
-`checkpointBeforeAgent`), so a prompt and a typed-ahead agent parsed in one
-output batch keep their order. The freeze is tracked even while saving is
-off. Reattach reads only `meta.json` (`restorableMeta`). Captures run one pane
-per main run-loop turn and are skipped while synchronized output is active;
-file I/O is serialized on a utility queue. Closing a session unregisters its
-pane from the scheduler (`onCloseSession`) before its history is deleted, and
-the store drops any later save for a deleted session, so a close always wins
-over a queued or in-flight write.
-
-At launch only sessions restored from the snapshot are seeded, once. The
-`startShell` closure feeds the checkpoint, CRLF and a dim
-`── restored · <date time> ──` line before `startProcess`; the view already has
-its real frame, so nothing is resized. History of sessions the snapshot no
-longer names is pruned after it loads, never when the snapshot was unreadable.
-Settings ▸ General has "Save terminal scrollback" (default on; turning it off
-deletes saved scrollback) and "Clear Saved Scrollback".
+the persisted `QuitBehavior`: `.restorePanes` synchronously flushes the durable
+workspace snapshot, while `.startClean` cancels pending writes and removes that
+snapshot so the next launch starts with one ungrouped shell. Clean quit preserves
+workspace folders and app settings. Both modes then remove event monitors, call
+`TerminalProcessRegistry.terminateAll(force: true)`, and dismantle both hosting
+views before returning `.terminateNow`. Do not route quit through session-close
+mutations or make process cleanup conditional: quitting must release shells,
+Node, Claude, Codex, and other processes still owned by mTerm's terminal Unix
+sessions. There is no detached PTY/tmux/helper daemon, so SSH, arbitrary running
+commands, editor state, terminal scrollback, and an exact in-flight response byte
+position do not survive `⌘Q`.
 
 ### State: `WorkspaceStore` (Store/WorkspaceStore.swift)
 
@@ -223,13 +97,10 @@ written atomically to
 `~/Library/Application Support/mTerm/workspace-v1.json` through
 `WorkspaceSnapshotStore`: ordered sessions, stable titles/manual-rename flags,
 last CWD, workspace IDs, visible and saved/maximized grids, geometry, selection,
-sidebar state, terminal sequence, and an exact active-agent locator with its
-optional launch context (`agentLaunch`), and each pane's last on-screen size
-(`lastVisiblePaneSize`, preloaded into `ParkedPaneFrames`). Writes are
+sidebar state, terminal sequence, and an exact active-agent locator. Writes are
 debounced after mutations and synchronously flushed before quit. Snapshot decode
 and repair remove orphan/duplicate/over-capacity panes, clamp geometry, detach
-missing workspaces, fall back to home for a vanished CWD (dropping that pane's
-agent resume), keep one pane per agent locator, and leave malformed or
+missing workspaces, fall back to home for a vanished CWD, and leave malformed or
 unsupported files untouched until the user makes a new durable mutation.
 PIDs, process status, transient agent titles, working/attention state, hover,
 drag, resize, and find UI are runtime-only and must not be added to the schema.
@@ -319,8 +190,7 @@ constraints learned the hard way:
 - Every `SessionRecord` renders a `TerminalPane`; sessions **not** in the grid are
   parked off-screen (opacity 0) so their shell process keeps running. Never
   destroy a hidden session's view to "save resources".
-- `ParkedPaneFrames` (owned by `WorkspaceStore`, sizes persisted in the
-  snapshot) parks a session at its **last visible size**, not the deck
+- `ParkedPaneFrames` parks a session at its **last visible size**, not the deck
   size. Resizing on park/unpark sends SIGWINCH, and Claude Code/OMP answer it by
   clearing scrollback (ED3) and replaying the transcript; a scrolled-back
   SwiftTerm viewport stays pinned through that replay and lands at the top.
@@ -349,7 +219,7 @@ constraints learned the hard way:
 - Agent session rows (Claude Code, Codex, OMP; never plain shells or workspace
   folder rows), visible in a pane or not, show round badges for the branch
   checked out in the session's working directory: the Bookclubz Linear ticket
-  the branch names (`boo-<n>` → `linear.app/bookclubs/issue/BOO-<n>/`), then the
+  the branch names (`boo-<n>` → `linear.app/bookclubz/issue/BOO-<n>`), then the
   pull request as a PR glyph colored by GitHub state; clicking opens either.
   `SessionPullRequestStore` (Store/SessionPullRequests.swift) runs
   `gh pr view` per directory when a session appears or changes directory, on
@@ -383,9 +253,7 @@ path for OMP, shell-escaped path for Codex). Claude keeps native paste handling
 because Claude Code reads the OS clipboard itself.
 Standard OSC 7 current-directory reports flow through the process delegate into
 `WorkspaceStore`, which updates the folder label shared by the pane header and
-sidebar without recreating the persistent terminal view. mTerm's own `precmd`
-marker also carries the percent-encoded `$PWD` (`OSC 633;idle;<pwd>`), so the
-folder follows `cd` without OSC 7.
+sidebar without recreating the persistent terminal view.
 The same shell-integration foreground marker (OSC 633 `run`/`idle`) also toggles
 `Terminal.reflowOnResize`: on while a foreground program owns the pane so its
 normal-buffer output rewraps across width changes (e.g. `yarn start` logs stay
@@ -408,59 +276,25 @@ normal-buffer history in every open pane, hidden ones included. It never resizes
 the PTY.
 The standalone SwiftTerm `NSScroller` is hidden to remove the trailing gray bar;
 scrollback remains enabled through SwiftTerm's direct wheel/trackpad handling.
-`TerminalProcessRegistry` records each PTY shell's Unix session ID, in-process
-and helper-hosted alike. Closing a session, removing a workspace, and quitting
-mTerm (except helper sessions handed back under "Keep Terminals Running", which
-are untracked with `release` first) signal every process still in
+`TerminalProcessRegistry` records each PTY shell's Unix session ID. Closing a
+session, removing a workspace, and quitting mTerm signal every process still in
 the corresponding terminal session, then escalate from SIGTERM to SIGKILL after
 a short grace period. Cleanup is app-owned and must not depend only on SwiftUI's
 eventual `dismantleNSView`; that hook remains an idempotent fallback and releases
 SwiftTerm's PTY resources.
 
 Every restored terminal still starts a normal interactive login shell (`-l`),
-never a persisted arbitrary command or `-lc` — except a session reattached
-live from the session helper, which starts nothing and types nothing. A
+never a persisted arbitrary command or `-lc`. A
 `TerminalRestoreCommandCoordinator` owns one typed restore intent for the
 lifetime of that terminal view. After OSC 633 reports the shell's first idle
-prompt, in a visible or hidden pane alike, the bridge reports idle to
-`WorkspaceStore`, marks restoration launched, then sends Ctrl-U (clearing
-typed-ahead input) and exactly one safely shell-quoted command plus CR:
-`claude [flags] --resume <uuid>`, `codex resume [flags] <uuid>`,
-`codex resume [flags] -- <exact-name>`, or `omp [flags] --resume <session-file>`.
-The `--` delimiter prevents a name such as `--last` from becoming a CLI option.
-This ordering preserves the first pending locator while allowing a failed
-command that returns to idle to clear it and avoid a relaunch loop. Hidden
-panes are not deferred: their agent title and icon are runtime-only, so a pane
-that waited to be shown sat as a plain "Terminal N" shell until clicked.
-Compatibility: v1.1.66 held a hidden pane's command until it was shown and
-wrote `resumeHeld: true` while it was held. That field is decode-only
-(`WorkspaceStore.wasResumeUntypedAtQuit`, never written back). With "Keep
-Terminals Running" such an idle shell survives in the helper; on reattach the
-flag tells "never typed" from "agent still running" (also after a crash, when
-the helper reports no shell state), so the pane types the resume right away
-(or at the next idle if another command runs) instead of discarding it.
-Snapshot repair keeps one claim per locator (selected pane, then a visible
-pane, then sidebar order) and drops a resume whose directory vanished.
-
-`[flags]` replays an allowlist recorded when the agent started: `preexec`
-emits the first line of an agent command's full alias-expanded text (`$3`;
-zsh's `$2` is size-limited and drops words past ~80 characters),
-percent-encoded and only when it is ≤ 2048 bytes (counted under `LC_ALL=C`,
-the unit the parser checks), and `AgentLaunchArguments` keeps only `--model`,
-`--effort`, `--permission-mode`, `--add-dir`, `--dangerously-skip-permissions`,
-`--allow-dangerously-skip-permissions` for Claude; `-m/--model`,
-`-p/--profile` for Codex; `--model`, `--thinking`, `--profile` for OMP.
-Positional prompts, `--resume`/`--continue`, values with shell expansions and
-anything else are never replayed, and stored values are re-validated before
-use. Claude's live effort level and permission mode (from its `Stop` hook)
-override the launch flags and are replayed as recorded, `bypassPermissions`
-included; a session launched with `--dangerously-skip-permissions` whose
-replayed mode is another one gets `--allow-dangerously-skip-permissions`
-instead, so it can still switch back into bypass. The launch context
-(`SessionSnapshot.agentLaunch`, optional, schema version unchanged) also
-records the shell directory at launch; the restored shell starts there
-instead of typing `cd … &&`, which would make `cd` the foreground command and
-break identity capture.
+prompt, the bridge reports idle to `WorkspaceStore`, marks restoration launched,
+then sends exactly one safely shell-quoted command plus CR:
+`claude --resume <uuid>`, `codex resume <uuid>`, `codex resume -- <exact-name>`,
+or `omp --resume <session-file>`. The `--` delimiter prevents a name such as
+`--last` from becoming a CLI option. This ordering preserves the first pending
+locator while allowing a failed command that returns to idle to clear it and
+avoid a relaunch loop. Hidden restored sessions follow the same path because
+their terminal views are still constructed and parked off-screen.
 
 OMP emits no session identity, so on each OMP run-state title change the bridge
 asks `OMPSessionLocator` for the `…/sessions/…/*.jsonl` file the PTY's
@@ -518,13 +352,7 @@ returns the private `OSC 777;session;mTerm Claude;<uuid>` sequence before its
 completion sequence. The Swift parser accepts that UUID only while shell
 integration says Claude owns the pane. Startup, resume, clear, compact, and fork
 therefore replace the stable resume locator without reading a transcript or
-modifying user/project Claude settings. For `Stop` (non-subagent only), the hook
-extracts only the `effort.level` (one of low/medium/high/xhigh/max) and
-`permission_mode` (`^[A-Za-z]{1,32}$`) metadata and returns
-`OSC 777;effort;mTerm Claude;<level>` / `OSC 777;mode;mTerm Claude;<mode>`
-ahead of its completion sequence; Swift accepts them only while Claude owns the
-pane and stores them for resume replay. No hook reads prompt, transcript, tool,
-or assistant content.
+modifying user/project Claude settings.
 
 Authorization is requested in context the first time a supported agent starts,
 rather than at app launch. Do not replace the Claude `Notification` hook with
@@ -790,22 +618,11 @@ these mTerm-specific changes:
   omp's inline SVG figures, which repaint a few rows lower while a reply streams,
   left stale copies behind. Kitty placements still go away only through delete
   commands.
-- `LocalProcess.adoptProcess(masterFd:pid:)` / `releaseProcess(completion:)`
-  (and `LocalProcessTerminalView` passthroughs) drive a PTY whose process the
-  session helper forked: exit is detected with a kqueue source and reported
-  with a nil exit code; release hands the PTY back without a signal after
-  delivering data already read, and replies the emulator produces while that
-  backlog drains are still written before the descriptor closes. Read-only
-  accessors for faithful snapshots:
-  `mouseProtocol`, `sendFocus`, `cursorHidden`, `originMode`, `insertMode`,
-  `wraparound`, `applicationKeypad`, `normalBuffer`/`altBuffer`,
-  `Buffer.getScrollInvariantLine(row:)`, `EscapeSequenceParser.isInGroundState`.
 
 `Package.swift` pins the tip of the fork's `mterm` branch, which carries exactly
 these changes on top of upstream. (`edev-no-reflow` is the working branch these
 were developed on; `mterm` is the stable set mTerm ships against — keep it at the
-pinned revision.) The adopt/release and accessor changes are fork commits
-`dec7d3d` and `2e6e67d` on `mterm`; both pins reference `2e6e67d`.
+pinned revision.)
 
 To bump SwiftTerm, rebase the fork's `mterm` branch onto the new upstream
 revision, re-apply these changes, and update the `revision:` in `Package.swift` —
@@ -840,15 +657,7 @@ must continue to:
 - write `NSMicrophoneUsageDescription` and `NSSpeechRecognitionUsageDescription`
   for voice dictation;
 - preserve Sparkle's nested signatures, sign the outer app without
-  `codesign --deep`, then verify with `codesign --verify --deep --strict`;
-- build `mterm-session-host` and assemble
-  `Contents/Helpers/mTerm Sessions.app` (Info.plist `CFBundleIdentifier`
-  `com.luanzt.mterm`, `LSUIElement`, `CFBundleExecutable`, version strings),
-  sign it **before** the outer app with the same identity and
-  `--identifier com.luanzt.mterm`, and fail unless its designated requirement
-  equals the app's. An ad-hoc build still ships the helper, but the launcher
-  reports it unavailable (an ad-hoc requirement is a cdhash) and terminals stay
-  in-process.
+  `codesign --deep`, then verify with `codesign --verify --deep --strict`.
 
 The app is signed with a stable self-signed code-signing identity (default CN
 `mTerm Self-Signed`, overridable via `MTERM_SIGN_IDENTITY`), created once by

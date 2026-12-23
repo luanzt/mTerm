@@ -331,55 +331,6 @@ final class ClaudeIntegrationTests: XCTestCase {
             "\u{001B}]777;state;mTerm Claude;turn_completed\u{0007}")
     }
 
-    func testStopHookReportsAllowlistedEffortAndPermissionModeOnly() throws {
-        let data = try runHook(
-            argument: "turn_completed",
-            input: #"{"hook_event_name":"Stop","effort":{"level":"xhigh"},"permission_mode":"bypassPermissions","last_assistant_message":"secret","cwd":"/private"}"#)
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
-
-        XCTAssertEqual(
-            object["terminalSequence"],
-            "\u{001B}]777;effort;mTerm Claude;xhigh\u{0007}"
-                + "\u{001B}]777;mode;mTerm Claude;bypassPermissions\u{0007}"
-                + "\u{001B}]777;state;mTerm Claude;turn_completed\u{0007}")
-        let text = String(decoding: data, as: UTF8.self)
-        XCTAssertFalse(text.contains("secret"))
-        XCTAssertFalse(text.contains("/private"))
-    }
-
-    func testStopHookDropsInvalidSettingsAndSubagentSettings() throws {
-        let completedOnly = "\u{001B}]777;state;mTerm Claude;turn_completed\u{0007}"
-        for input in [
-            #"{"effort":{"level":"turbo"},"permission_mode":"bad mode"}"#,
-            #"{"effort":"high","permission_mode":"x;rm"}"#,
-            #"{"permission_mode":"\#(String(repeating: "a", count: 33))"}"#,
-            #"{"agent_id":"sub-1","effort":{"level":"high"},"permission_mode":"plan"}"#,
-        ] {
-            let data = try runHook(argument: "turn_completed", input: input)
-            let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
-            XCTAssertEqual(object["terminalSequence"], completedOnly, input)
-        }
-    }
-
-    func testParsesSettingsReportsOnlyWhileClaudeOwnsForeground() {
-        XCTAssertEqual(
-            ClaudeIntegration.settingsReport(from: payload("effort;mTerm Claude;high"), foregroundCommand: "claude"),
-            .effort("high"))
-        XCTAssertEqual(
-            ClaudeIntegration.settingsReport(from: payload("mode;mTerm Claude;acceptEdits"), foregroundCommand: "claude"),
-            .permissionMode("acceptEdits"))
-        XCTAssertNil(ClaudeIntegration.settingsReport(
-            from: payload("effort;mTerm Claude;high"), foregroundCommand: "zsh"))
-        XCTAssertNil(ClaudeIntegration.settingsReport(
-            from: payload("effort;mTerm Claude;turbo"), foregroundCommand: "claude"))
-        XCTAssertNil(ClaudeIntegration.settingsReport(
-            from: payload("mode;mTerm Claude;bad mode"), foregroundCommand: "claude"))
-        XCTAssertNil(ClaudeIntegration.settingsReport(
-            from: payload("mode;Other;plan"), foregroundCommand: "claude"))
-        XCTAssertNil(ClaudeIntegration.settingsReport(
-            from: payload("mode;mTerm Claude;plan;extra"), foregroundCommand: "claude"))
-    }
-
     private func runHook(argument: String, input: String) throws -> Data {
         XCTAssertTrue(ClaudeIntegration.writeFiles())
         let hook = ClaudeIntegration.pluginDirectory

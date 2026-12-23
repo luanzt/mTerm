@@ -43,12 +43,60 @@ struct RemoteKeyStore: RemoteKeyStorage {
     @discardableResult
     func save(_ key: Data) -> Bool {
         do {
-            try TerminalHistoryStore.makePrivateDirectory(fileURL.deletingLastPathComponent())
-            try TerminalHistoryStore.writePrivateFile(key, to: fileURL)
+            try Self.makePrivateDirectory(fileURL.deletingLastPathComponent())
+            try Self.writePrivateFile(key, to: fileURL)
             return true
         } catch {
             return false
         }
+    }
+
+    private static func makePrivateDirectory(_ url: URL) throws {
+        try FileManager.default.createDirectory(
+            at: url,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700])
+        // An existing directory keeps whatever mode it had; tighten it.
+        guard chmod(url.path, 0o700) == 0 else { throw posixError() }
+    }
+
+    /// Writes to a 0600 temporary file and renames it into place, so the key
+    /// is never world-readable (the umask would leave `.atomic` writes 0644)
+    /// and a failed write keeps the previous file.
+    private static func writePrivateFile(_ data: Data, to url: URL) throws {
+        let temporary = url.deletingLastPathComponent()
+            .appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw posixError() }
+        var renamed = false
+        defer {
+            if !renamed { unlink(temporary.path) }
+        }
+        do {
+            try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+                guard let base = buffer.baseAddress else { return }
+                var offset = 0
+                while offset < buffer.count {
+                    let written = Darwin.write(descriptor, base + offset, buffer.count - offset)
+                    if written < 0 {
+                        if errno == EINTR { continue }
+                        throw posixError()
+                    }
+                    offset += written
+                }
+            }
+            guard fchmod(descriptor, 0o600) == 0 else { throw posixError() }
+        } catch {
+            close(descriptor)
+            throw error
+        }
+        close(descriptor)
+        guard rename(temporary.path, url.path) == 0 else { throw posixError() }
+        renamed = true
+    }
+
+    private static func posixError() -> POSIXError {
+        POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
 }
 

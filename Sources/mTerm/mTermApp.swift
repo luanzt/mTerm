@@ -16,54 +16,26 @@ enum ApplicationWindowLifecycle {
 final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private static let mainWindowFrameAutosaveName = "mTerm.mainWindow"
 
-    private let terminalHistory: TerminalHistoryStore
-    private let workspace: WorkspaceStore
+    private let workspace = WorkspaceStore(
+        snapshotStore: WorkspaceSnapshotStore())
     private let settings = AppSettings()
     private let terminalProcesses = TerminalProcessRegistry()
     private let remoteControl = RemoteControl()
     private let pullRequests = SessionPullRequestStore()
     private lazy var dictation = DictationController(settings: settings)
-    private lazy var checkpoints = TerminalCheckpointScheduler(
-        history: terminalHistory,
-        isEnabled: settings.persistsScrollback,
-        maxLines: { [settings] in settings.scrollbackLines })
-    /// Session helper connection. Created before any pane exists so its
-    /// bootstrap (reattaching survivors of the last quit) precedes shells.
-    private lazy var hosting = TerminalSessionHosting(
-        isEnabled: settings.quitBehavior == .keepRunning)
-    private var quitAndCloseAllItem: NSMenuItem?
-    /// "Quit and Close All Terminals" was chosen for this termination.
-    private var closesAllTerminalsOnQuit = false
-    private var isTerminating = false
     private var window: NSWindow?
     private var settingsWindow: NSWindow?
     private var keyDownMonitor: Any?
     private lazy var agentNotifications = AgentNotificationCoordinator()
     private var cancellables: Set<AnyCancellable> = []
     private let updateReminders = UpdateReminderPolicy()
-    /// Set by Sparkle right before it terminates mTerm to relaunch an update.
-    private var isUpdateRelaunchPending = false
     private lazy var updaterController = SPUStandardUpdaterController(
         startingUpdater: true,
         updaterDelegate: updateReminders,
         userDriverDelegate: nil)
     private lazy var updatePreferences = UpdatePreferences(updater: updaterController.updater)
 
-    override init() {
-        let history = TerminalHistoryStore()
-        terminalHistory = history
-        workspace = WorkspaceStore(
-            snapshotStore: WorkspaceSnapshotStore(),
-            history: history)
-        super.init()
-    }
-
     func applicationWillFinishLaunching(_ notification: Notification) {
-        updateReminders.onWillRelaunch = { [weak self] in
-            self?.isUpdateRelaunchPending = true
-        }
-        configureCheckpoints()
-        configureHosting()
         agentNotifications.start()
         agentNotifications.onOpenSession = { [weak self] sessionID in
             guard let self else { return }
@@ -79,11 +51,7 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             self?.agentNotifications.deliver(.codex, from: session)
         }
         workspace.onCloseSession = { [weak self] sessionID in
-            // Runs before the store deletes the session's saved scrollback:
-            // nothing may checkpoint it again before SwiftUI dismantles it.
-            self?.checkpoints.unregister(sessionID)
             self?.terminalProcesses.terminate(sessionID)
-            self?.hosting.terminate(sessionID)
         }
         remoteControl.attach(to: workspace)
         pullRequests.attach(to: workspace)
@@ -100,8 +68,6 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             .environmentObject(remoteControl)
             .environmentObject(pullRequests)
             .environment(\.dictationController, dictation)
-            .environment(\.terminalCheckpoints, checkpoints)
-            .environment(\.terminalSessionHosting, hosting)
 
         let window = MTermWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
@@ -156,50 +122,6 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     func applicationDidResignActive(_ notification: Notification) {
         // A held dictation shortcut's key-up never arrives once focus leaves.
         dictation.applicationResignedActive()
-        checkpoints.checkpointDirtyPanes()
-    }
-
-    func applicationDidHide(_ notification: Notification) {
-        checkpoints.checkpointDirtyPanes()
-    }
-
-    /// Saved scrollback follows the setting: only sessions restored from the
-    /// snapshot are seeded, and turning persistence off deletes what was saved.
-    private func configureCheckpoints() {
-        checkpoints.appVersion = Bundle.main.object(
-            forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        checkpoints.workingDirectory = { [weak workspace] id in
-            workspace?.session(for: id)?.workingDirectory
-        }
-        if settings.persistsScrollback {
-            checkpoints.setRestorableSessions(workspace.restoredSessionIDs)
-        } else {
-            terminalHistory.purgeAll()
-        }
-        settings.$persistsScrollback
-            .dropFirst()
-            .removeDuplicates()
-            .sink { [weak self] enabled in
-                self?.checkpoints.setEnabled(enabled)
-            }
-            .store(in: &cancellables)
-    }
-
-    /// "Keep Terminals Running" hosts new shells in the session helper; the
-    /// setting applies to shells started after it changes. Survivors of the
-    /// last quit are looked up even with it off, so they are never stranded.
-    private func configureHosting() {
-        hosting.snapshotScrollbackLines = { [settings] in settings.scrollbackLines }
-        hosting.start(
-            knownSessionIDs: Set(workspace.sessions.map(\.id)),
-            pruneUnknown: workspace.canPruneUnnamedSessionState)
-        settings.$quitBehavior
-            .removeDuplicates()
-            .sink { [weak self] behavior in
-                self?.hosting.isEnabled = behavior == .keepRunning
-                self?.quitAndCloseAllItem?.isHidden = behavior != .keepRunning
-            }
-            .store(in: &cancellables)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -225,73 +147,18 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !isTerminating else { return .terminateLater }
-        isTerminating = true
-        let plan = TerminationPlan.make(
-            quitBehavior: settings.quitBehavior,
-            isUpdateRelaunch: isUpdateRelaunchPending,
-            persistsScrollback: settings.persistsScrollback,
-            closesAllTerminals: closesAllTerminalsOnQuit)
-        // Capture final scrollback while every process is still alive and
-        // every view still exists, then stop so output produced while the
-        // processes are terminated cannot overwrite it.
-        if plan.writesFinalCheckpoints {
-            checkpoints.writeFinalCheckpoints()
-        }
-        checkpoints.stop()
-        workspace.prepareForTermination(plan.behavior)
+        workspace.prepareForTermination(settings.quitBehavior)
         dictation.cancel()
         if let keyDownMonitor {
             NSEvent.removeMonitor(keyDownMonitor)
             self.keyDownMonitor = nil
         }
-        guard hosting.hasHelperSessions else {
-            finishTermination()
-            return .terminateNow
-        }
-        if plan.keepsHostedSessionsRunning {
-            // Untrack helper-hosted shells first: even if a detach below does
-            // not complete, the helper keeps them when this app's connection
-            // closes, so they must not be signalled with the rest.
-            for id in hosting.sessionsKeptRunningOnQuit() {
-                terminalProcesses.release(id)
-            }
-        }
-        var didReply = false
-        let reply = { [weak self] in
-            guard !didReply else { return }
-            didReply = true
-            self?.finishTermination()
-            NSApp.reply(toApplicationShouldTerminate: true)
-        }
-        Task { @MainActor [hosting, workspace] in
-            if plan.keepsHostedSessionsRunning {
-                await hosting.detachAll { workspace.agentSessionTitles[$0] }
-            } else {
-                await hosting.terminateAll()
-            }
-            reply()
-        }
-        // Never hold the quit hostage to an unresponsive helper.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { reply() }
-        return .terminateLater
-    }
-
-    /// Stops every process still tracked (in-process shells, and helper
-    /// shells unless they were handed back), then releases every SwiftTerm
-    /// view so its PTY descriptors and observers are dismantled before the
-    /// process exits.
-    private func finishTermination() {
         terminalProcesses.terminateAll(force: true)
+        // Release every SwiftTerm view so its PTY descriptors and observers are
+        // dismantled before the process exits.
         window?.contentView = nil
         settingsWindow?.contentView = nil
-    }
-
-    /// Quits and stops every terminal, including the ones "Keep Terminals
-    /// Running" would leave running in the session helper.
-    @objc private func quitAndCloseAllTerminals(_ sender: Any?) {
-        closesAllTerminalsOnQuit = true
-        NSApp.terminate(sender)
+        return .terminateNow
     }
 
     @objc private func toggleSidebar(_ sender: Any?) {
@@ -414,10 +281,9 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
             .environmentObject(remoteControl)
             .environmentObject(updatePreferences)
             .environment(\.dictationController, dictation)
-            .environment(\.terminalCheckpoints, checkpoints)
         let hosting = NSHostingView(rootView: content)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 540, height: 640),
+            contentRect: NSRect(x: 0, y: 0, width: 540, height: 560),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false)
@@ -494,15 +360,6 @@ final class MTermAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate,
         let quitItem = menuItem("Quit mTerm", #selector(NSApplication.terminate(_:)), "q")
         quitItem.target = NSApp
         applicationMenu.addItem(quitItem)
-        let quitAllItem = NSMenuItem(
-            title: "Quit and Close All Terminals",
-            action: #selector(quitAndCloseAllTerminals(_:)),
-            keyEquivalent: "q")
-        quitAllItem.keyEquivalentModifierMask = [.command, .option]
-        quitAllItem.target = self
-        quitAllItem.isHidden = settings.quitBehavior != .keepRunning
-        applicationMenu.addItem(quitAllItem)
-        quitAndCloseAllItem = quitAllItem
         addSubmenu(applicationMenu, to: mainMenu)
 
         // File — keyboard terminal creation targets the focused pane. Shift asks

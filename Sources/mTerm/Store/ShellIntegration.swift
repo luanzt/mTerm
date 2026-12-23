@@ -6,76 +6,43 @@ import Foundation
 /// SwiftTerm's `registerOscHandler`. No polling.
 ///
 /// Marker payloads (the bytes after `OSC 633 ;`):
-///   `run;<cmd>`         — a command started; `<cmd>` is the basename of its first word
-///   `run;<cmd>;<line>`  — same, for an agent command, with the alias-expanded
-///                         command line percent-encoded (bounded)
-///   `idle`              — back at the prompt (no command running)
-///   `idle;<pwd>`        — same, with the shell's percent-encoded `$PWD`
+///   `run;<cmd>`  — a command started; `<cmd>` is the basename of its first word
+///   `idle`       — back at the prompt (no command running)
 ///
 /// Injection is zsh-only. For any other shell `childEnvironment` returns the base
 /// environment unchanged, so those panes simply never report a command — there is
 /// no fallback by design.
 enum ShellIntegration {
     enum Event: Equatable {
-        case run(command: String, commandLine: String? = nil)
-        case idle(workingDirectory: String? = nil)
+        case run(command: String)
+        case idle
     }
 
     /// The OSC code the hooks emit on. SwiftTerm consults registered handlers
     /// before its built-in OSC switch, and 633 is not used by any built-in.
     static let oscCode = 633
 
-    /// Bounds the hooks also enforce before emitting the optional fields.
-    static let maximumCommandLineLength = 2_048
-    static let maximumWorkingDirectoryLength = 1_024
-
     // MARK: Marker parsing
 
     /// Map an OSC 633 payload to an event, or nil if it is not one of ours.
     /// Rejects payloads containing control characters (defensive against a program
-    /// that happens to emit 633 with binary data). A malformed or over-long
-    /// optional field is dropped; the marker itself still counts.
+    /// that happens to emit 633 with binary data).
     static func parse(_ payload: ArraySlice<UInt8>) -> Event? {
         guard payload.allSatisfy({ $0 >= 0x20 || $0 == 0x09 }) else { return nil }
         guard let text = String(bytes: payload, encoding: .utf8) else { return nil }
         let fields = text.split(separator: ";", omittingEmptySubsequences: false).map(String.init)
         switch fields.first {
         case "idle":
-            guard fields.count == 2 else { return .idle() }
-            return .idle(workingDirectory: decodedField(
-                fields[1],
-                maximumLength: maximumWorkingDirectoryLength
-            ).flatMap { $0.hasPrefix("/") ? $0 : nil })
+            return .idle
         case "run":
             guard fields.count >= 2 else { return nil }
             // The default APFS volume is case-insensitive, so `Omp` (an iPad
             // composer capitalizes the first letter) still runs omp.
             let cmd = fields[1].trimmingCharacters(in: .whitespaces).lowercased()
-            guard !cmd.isEmpty else { return .idle() }
-            let commandLine = fields.count == 3
-                ? decodedField(fields[2], maximumLength: maximumCommandLineLength)
-                : nil
-            return .run(command: cmd, commandLine: commandLine)
+            return cmd.isEmpty ? .idle : .run(command: cmd)
         default:
             return nil
         }
-    }
-
-    /// Percent-decodes a hook field. The hooks encode every byte outside
-    /// `[A-Za-z0-9/._~-]`, so a raw `;`, a bad escape, a control character or
-    /// an over-long value means the field was not written by mTerm.
-    private static func decodedField(_ field: String, maximumLength: Int) -> String? {
-        guard !field.isEmpty,
-              field.utf8.count <= maximumLength * 3,
-              let decoded = field.removingPercentEncoding,
-              !decoded.isEmpty,
-              decoded.utf8.count <= maximumLength,
-              !decoded.unicodeScalars.contains(where: {
-                  CharacterSet.controlCharacters.contains($0)
-              }) else {
-            return nil
-        }
-        return decoded
     }
 
     // MARK: Shell injection (zsh)
@@ -237,58 +204,11 @@ enum ShellIntegration {
     if [[ -n "$\(marker)" && -z "$_mterm_hooks_installed" ]]; then
       _mterm_hooks_installed=1
       autoload -Uz add-zsh-hook 2>/dev/null
-      # Percent-encodes $1 into $REPLY, byte by byte, keeping [A-Za-z0-9/._~-].
-      _mterm_encode() {
-        emulate -L zsh
-        local LC_ALL=C input="$1" output="" ch hex
-        local -i i
-        for (( i = 1; i <= ${#input}; i++ )); do
-          ch="${input[i]}"
-          case "$ch" in
-            [A-Za-z0-9/._~-]) output+="$ch" ;;
-            *) printf -v hex '%02X' "'$ch"; output+="%${hex[-2,-1]}" ;;
-          esac
-        done
-        REPLY="$output"
-      }
-      # True when $1 is at most $2 bytes (not characters), the unit the Swift
-      # parser bounds decoded fields in.
-      _mterm_fits() {
-        local LC_ALL=C
-        (( ${#1} <= $2 ))
-      }
-      # The command name comes from preexec's second argument, the command
-      # zsh will execute after alias expansion: the typed first argument would
-      # report aliases such as `cs` instead of `claude`, hiding agent icons
-      # and working indicators. Agent commands also carry their line so their
-      # launch flags can be replayed when the pane is restored. That line is
-      # the first line of the third argument, the full alias-expanded text:
-      # the second is size-limited and silently drops words past ~80 chars.
-      _mterm_preexec() {
-        local cmd="${${2%% *}:t}"
-        case "${(L)cmd}" in
-          claude|codex|omp)
-            local line="${3-$2}"
-            line="${line%%$'\\n'*}"
-            if _mterm_fits "$line" \(maximumCommandLineLength); then
-              local REPLY
-              _mterm_encode "$line"
-              printf '\\e]\(oscCode);run;%s;%s\\a' "$cmd" "$REPLY"
-              return
-            fi
-            ;;
-        esac
-        printf '\\e]\(oscCode);run;%s\\a' "$cmd"
-      }
-      _mterm_precmd() {
-        if _mterm_fits "$PWD" \(maximumWorkingDirectoryLength); then
-          local REPLY
-          _mterm_encode "$PWD"
-          printf '\\e]\(oscCode);idle;%s\\a' "$REPLY"
-        else
-          printf '\\e]\(oscCode);idle\\a'
-        fi
-      }
+      # preexec's second argument is the command zsh will execute after alias
+      # expansion. Using the typed first argument would report aliases such as
+      # `cs` instead of `claude`, hiding agent icons and working indicators.
+      _mterm_preexec() { printf '\\e]\(oscCode);run;%s\\a' "${${2%% *}:t}" }
+      _mterm_precmd()  { printf '\\e]\(oscCode);idle\\a' }
       add-zsh-hook preexec _mterm_preexec 2>/dev/null
       add-zsh-hook precmd  _mterm_precmd  2>/dev/null
     fi

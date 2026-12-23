@@ -1,3 +1,0 @@
-import MTermSessionHost
-
-SessionHostMain.run()

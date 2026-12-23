@@ -2,33 +2,34 @@ import XCTest
 @testable import mTerm
 
 final class TerminalRestoreCoordinatorTests: XCTestCase {
-    private let claudeID = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
-
-    /// Ctrl-U clears typed-ahead input, then the command and Return.
-    private var claudeInput: [UInt8] {
-        [0x15] + Array("claude --resume 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'".utf8) + [0x0D]
-    }
-
     func testNoIntentEmitsNoTerminalInput() {
         let coordinator = TerminalRestoreCommandCoordinator(intent: nil)
 
-        XCTAssertNil(coordinator.shellDidBecomeIdle())
-        XCTAssertNil(coordinator.shellDidBecomeIdle())
+        XCTAssertNil(coordinator.takeCommandOnFirstShellIdle())
+        XCTAssertNil(coordinator.takeCommandOnFirstShellIdle())
     }
 
-    func testCommandIsTypedAtFirstIdleExactlyOnce() {
-        let coordinator = TerminalRestoreCommandCoordinator(intent: .claude(sessionID: claudeID))
+    func testValidIntentEmitsCommandAndCarriageReturnExactlyOnce() {
+        let id = UUID(uuidString: "AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE")!
+        let coordinator = TerminalRestoreCommandCoordinator(
+            intent: .claude(sessionID: id))
 
-        XCTAssertEqual(coordinator.shellDidBecomeIdle(), claudeInput)
-        XCTAssertNil(coordinator.shellDidBecomeIdle())
+        let first = coordinator.takeCommandOnFirstShellIdle()
+        let second = coordinator.takeCommandOnFirstShellIdle()
+
+        XCTAssertEqual(
+            first,
+            Array("claude --resume 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'".utf8)
+                + [0x0D])
+        XCTAssertNil(second)
     }
 
     func testInvalidIntentIsConsumedInsteadOfRetried() {
         let coordinator = TerminalRestoreCommandCoordinator(
             intent: .codex(locator: .name("bad\nname")))
 
-        XCTAssertNil(coordinator.shellDidBecomeIdle())
-        XCTAssertNil(coordinator.shellDidBecomeIdle())
+        XCTAssertNil(coordinator.takeCommandOnFirstShellIdle())
+        XCTAssertNil(coordinator.takeCommandOnFirstShellIdle())
     }
 
     func testNewTerminalCoordinatorGetsIndependentOneShotLifetime() {
@@ -37,30 +38,9 @@ final class TerminalRestoreCoordinatorTests: XCTestCase {
         let second = TerminalRestoreCommandCoordinator(intent: descriptor)
 
         XCTAssertEqual(
-            first.shellDidBecomeIdle(),
-            [0x15] + Array("codex resume -- 'Client API'".utf8) + [0x0D])
-        XCTAssertNil(first.shellDidBecomeIdle())
-        XCTAssertNotNil(second.shellDidBecomeIdle())
-    }
-
-    func testDiscardedCommandIsNeverTyped() {
-        let coordinator = TerminalRestoreCommandCoordinator(intent: .claude(sessionID: claudeID))
-        coordinator.discard()
-
-        XCTAssertNil(coordinator.shellDidBecomeIdle())
-        XCTAssertNil(coordinator.reattachedUntyped(isShellIdle: true))
-    }
-
-    /// A resume a v1.1.66 run left untyped, reattached from the helper: typed
-    /// at once when the shell is idle, or at its next idle when it is busy.
-    func testUntypedResumeReattachedFromTheHelperIsTypedWhenIdle() {
-        let idle = TerminalRestoreCommandCoordinator(intent: .claude(sessionID: claudeID))
-        XCTAssertEqual(idle.reattachedUntyped(isShellIdle: true), claudeInput)
-        XCTAssertNil(idle.shellDidBecomeIdle())
-
-        let busy = TerminalRestoreCommandCoordinator(intent: .claude(sessionID: claudeID))
-        XCTAssertNil(busy.reattachedUntyped(isShellIdle: false),
-                     "Typing into a running command would feed it the resume line")
-        XCTAssertEqual(busy.shellDidBecomeIdle(), claudeInput)
+            first.takeCommandOnFirstShellIdle(),
+            Array("codex resume -- 'Client API'".utf8) + [0x0D])
+        XCTAssertNil(first.takeCommandOnFirstShellIdle())
+        XCTAssertNotNil(second.takeCommandOnFirstShellIdle())
     }
 }
